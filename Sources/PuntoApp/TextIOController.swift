@@ -21,7 +21,6 @@ private enum ReadOrigin: Equatable {
     case word
     case copiedSelection
     case grid
-    case terminalSelection
     case terminalWord(backspaceCount: Int)
 }
 
@@ -35,6 +34,7 @@ final class TextIOController {
     private var previousIdentity: (pid: pid_t, window: AXUIElement, element: AXUIElement, id: String)?
     private var selectionRecovery: (element: AXUIElement, range: NSRange?, collapse: Bool)?
     private var unknownRead: (identity: String, original: String, value: String?, range: NSRange?, generation: UInt64)?
+    private(set) var commandFailure: AppText.Key?
 
     private struct CommandContext {
         let id: UUID
@@ -77,6 +77,10 @@ final class TextIOController {
         }
     }
 
+    func resetCommandFailure() {
+        commandFailure = nil
+    }
+
     func endCommand() {
         restoreReadSelection()
         locked { context = nil }
@@ -99,11 +103,15 @@ final class TextIOController {
     }
 
     func isCommandContextCurrent() -> Bool {
+        currentCommandElement() != nil
+    }
+
+    private func currentCommandElement() -> AXUIElement? {
         guard let saved = locked({ context }), locked({ generation }) == saved.generation,
               let focus = currentFocus(), focus.pid == saved.pid,
               CFEqual(focus.window, saved.window),
-              (CFEqual(focus.element, saved.element) || isEquivalentFocusElement(focus.element, saved.element)) else { return false }
-        return locked { generation == saved.generation && context?.id == saved.id }
+              isEquivalentFocusElement(focus.element, saved.element) else { return nil }
+        return locked { generation == saved.generation && context?.id == saved.id ? focus.element : nil }
     }
 
     func isTargetCurrent(_ target: TextTarget) -> Bool {
@@ -111,50 +119,55 @@ final class TextIOController {
     }
 
     func readTarget(bundleIdentifier: String?, hasAccessibility: Bool, focusedElement: AXUIElement?) -> TextTarget? {
-        guard hasAccessibility, isCommandContextCurrent(), let element = focusedElement else { return nil }
+        guard hasAccessibility, isCommandContextCurrent(), let element = focusedElement,
+              !isSecureField(element) else { return nil }
         let kind = classify(bundleIdentifier: bundleIdentifier, element: element)
         let editable = isEditable(element)
         let confirmedGrid = kind == .browser && !editable && isConfirmedGrid(element)
         let strategy = AppEnvironmentClassifier.determineReadStrategy(
             appKind: kind, hasAccessibility: hasAccessibility,
             isEditable: editable, isConfirmedGrid: confirmedGrid)
-        guard strategy != .none else {
-            rawLog("[TextIO] unsupported read context; no mutation")
-            return nil
-        }
-        if kind == .codeEditor && !isConfirmedEditorSurface(element) && !editable {
+        guard strategy != .none else { return nil }
+        if kind == .codeEditor && !editable && !isConfirmedEditorSurface(element) {
             rawLog("[TextIO] ambiguous IDE surface; refusing keyboard/AX replacement")
             return nil
         }
         var target: TextTarget?
         if kind == .standaloneTerminal || kind == .integratedTerminal {
-            let hasExplicitSelection = !(stringAttribute(kAXSelectedTextAttribute, from: element)?.isEmpty ?? true)
-            if hasExplicitSelection, let copied = copySelection(), !copied.isEmpty {
-                target = makeTarget(text: copied, original: copied, element: element,
-                                    bundle: bundleIdentifier, origin: .terminalSelection)
-            } else if let copied = copySelection(), !copied.isEmpty {
-                target = makeTarget(text: copied, original: copied, element: element,
-                                    bundle: bundleIdentifier, origin: .terminalSelection)
-            } else if let prompt = AppEnvironmentClassifier.terminalPromptTarget(
-                from: stringAttribute(kAXValueAttribute, from: element)
-            ) {
+            if let value = stringAttribute(kAXValueAttribute, from: element),
+               let selection = selectedRange(element),
+               stringAttribute(kAXSelectedTextAttribute, from: element)?.isEmpty != false,
+               let prompt = AppEnvironmentClassifier.terminalEditableSuffix(
+                   in: value, selectionLocation: selection.location, selectionLength: selection.length
+               ) {
+                let wordLength = prompt.word.utf16.count
                 target = makeTarget(text: prompt.word, original: prompt.word, element: element,
                                     bundle: bundleIdentifier,
-                                    origin: .terminalWord(backspaceCount: prompt.backspaceCount))
+                                    origin: .terminalWord(backspaceCount: prompt.backspaceCount),
+                                    range: NSRange(location: selection.location - wordLength, length: wordLength),
+                                    readSnapshot: (value, selection))
+            }
+            if target == nil { commandFailure = .terminalCaretUnverified }
+        } else if strategy == .browserConfirmedGrid {
+            // Клітинка поза режимом редагування завжди використовує окремий шлях запису.
+            if let copied = copySelection() {
+                target = makeTarget(text: copied, original: copied, element: element,
+                                    bundle: bundleIdentifier, origin: .grid)
             }
         } else if kind == .browser {
-            // У браузері: якщо виділення вже є, читаємо його через Cmd+C.
-            // Якщо ні, але поле редаговане чи це Chromium — виділяємо поточне слово через selectAndCopyWord.
-            let hasExplicitSelection = (selectedRange(element)?.length ?? 0) > 0
+            let isFirefox = AppEnvironmentClassifier.isFirefox(bundleIdentifier: bundleIdentifier)
+            let hasExplicitSelection = (!isFirefox && (selectedRange(element)?.length ?? 0) > 0)
                 || !(stringAttribute(kAXSelectedTextAttribute, from: element)?.isEmpty ?? true)
-            if hasExplicitSelection, let copied = copySelection(), !copied.isEmpty {
-                target = makeTarget(text: copied, original: copied, element: element,
-                                    bundle: bundleIdentifier, origin: confirmedGrid ? .grid : .copiedSelection)
+            if hasExplicitSelection {
+                if let copied = copySelection() {
+                    target = makeTarget(text: copied, original: copied, element: element,
+                                        bundle: bundleIdentifier, origin: .copiedSelection)
+                }
             } else if editable || AppEnvironmentClassifier.isChromium(bundleIdentifier: bundleIdentifier) {
                 target = selectAndCopyWord(element: element, bundle: bundleIdentifier)
-            } else if let copied = copySelection(), !copied.isEmpty {
+            } else if let copied = copySelection() {
                 target = makeTarget(text: copied, original: copied, element: element,
-                                    bundle: bundleIdentifier, origin: confirmedGrid ? .grid : .copiedSelection)
+                                    bundle: bundleIdentifier, origin: .copiedSelection)
             }
         } else if kind == .codeEditor {
             // У VS Code / Monaco редакторі або чаті:
@@ -162,7 +175,7 @@ final class TextIOController {
                let copied = copySelection(), copied == selected {
                 target = makeTarget(text: copied, original: copied, element: element,
                                     bundle: bundleIdentifier, origin: .copiedSelection)
-            } else {
+            } else if commandFailure == nil {
                 target = selectAndCopyWord(element: element, bundle: bundleIdentifier)
             }
         } else if editable || AppEnvironmentClassifier.isMail(bundleIdentifier: bundleIdentifier) {
@@ -173,7 +186,7 @@ final class TextIOController {
                                     bundle: bundleIdentifier, origin: .copiedSelection)
             } else {
                 target = readDirectAX(element: element, editable: true, bundle: bundleIdentifier)
-                if target == nil {
+                if target == nil && commandFailure == nil {
                     target = selectAndCopyWord(element: element, bundle: bundleIdentifier)
                 }
             }
@@ -280,13 +293,10 @@ final class TextIOController {
     }
 
     func replace(_ target: TextTarget, with replacement: String) -> ReplaceOutcome {
-        guard isTargetCurrent(target) else { return .failed }
+        guard isTargetCurrent(target), !isSecureField(target.element) else { return .failed }
         if target.origin == .grid { return replaceGrid(target, with: replacement) }
         if case .terminalWord(let backspaceCount) = target.origin {
             return replaceTerminalWord(target, with: replacement, backspaceCount: backspaceCount)
-        }
-        if target.origin == .terminalSelection {
-            return replaceTerminalSelection(target, with: replacement)
         }
         let browserCopiedSelection = target.origin == .copiedSelection
             && AppEnvironmentClassifier.isBrowser(bundleIdentifier: target.bundleIdentifier)
@@ -301,11 +311,13 @@ final class TextIOController {
 
         guard isEditable(target.element) || browserCopiedSelection || ideCopiedSelection || isMail else { return .failed }
         let inserted = replacement + target.suffix
-        let expected = target.value == target.original ? inserted : target.value.flatMap { value in
-            target.replacementRange.flatMap { range in
-                ReplacementTextContract.replacing(value, location: range.location, length: range.length,
-                                                  original: target.original, replacement: inserted)
+        let expected = target.value.flatMap { value -> String? in
+            if let range = target.replacementRange {
+                return ReplacementTextContract.replacing(value, location: range.location, length: range.length,
+                                                          original: target.original, replacement: inserted)
             }
+            // Для полів без надійного AX range звіряємо повне значення, якщо воно збігається з ціллю.
+            return ReplacementTextContract.verified(expectedValue: target.original, actualValue: value) ? inserted : nil
         }
         let firefox = AppEnvironmentClassifier.isFirefox(bundleIdentifier: target.bundleIdentifier)
         let isWebOrMonaco = firefox
@@ -314,11 +326,14 @@ final class TextIOController {
             || isMail
         let element = target.element
         let direct = !isWebOrMonaco && target.origin != .copiedSelection && isSettable(kAXSelectedTextAttribute, element)
-        let verifiesFocusedPaste = !direct && AppEnvironmentClassifier.allowsFocusedPasteVerification(
-            bundleIdentifier: target.bundleIdentifier,
-            isConfirmedEditorSurface: isConfirmedEditorSurface(element),
-            isCopiedBrowserSelection: browserCopiedSelection)
         var preparedSelection: NSRange?
+        var clipboardSession: ClipboardSession?
+        let selectionAndValueMatch = {
+            (preparedSelection == nil || self.selectedRange(element) == preparedSelection)
+                && (target.value == nil || ReplacementTextContract.verified(
+                    expectedValue: target.value, actualValue: self.stringAttribute(kAXValueAttribute, from: element)
+                ))
+        }
         let outcome = ReplacementTransaction.execute(
             isCurrent: { self.isTargetCurrent(target) },
             prepare: {
@@ -334,34 +349,36 @@ final class TextIOController {
                 } else {
                     preparedSelection = target.selection
                 }
-                if target.origin == .copiedSelection {
-                    // Виділення вже скопійоване й перевірене в selectAndCopyWord або readTarget.
-                } else {
-                    guard self.stringAttribute(kAXSelectedTextAttribute, from: element) == target.original else { return false }
+                if let selected = self.stringAttribute(kAXSelectedTextAttribute, from: element), !selected.isEmpty {
+                    return ReplacementTextContract.verified(expectedValue: target.original, actualValue: selected)
                 }
-                return true
+                return target.origin == .copiedSelection
             },
             submit: {
-                guard self.isTargetCurrent(target),
-                      preparedSelection == nil || self.selectedRange(element) == preparedSelection,
-                      target.value == nil || self.stringAttribute(kAXValueAttribute, from: element) == target.value else { return .notStarted }
+                guard self.isTargetCurrent(target), selectionAndValueMatch() else { return .notStarted }
                 if direct {
                     // AX-помилка може надійти вже після часткової зміни, тому fallback тут заборонений.
-                    return self.syncMain {
-                        guard self.isTargetCurrent(target),
-                              self.stringAttribute(kAXSelectedTextAttribute, from: element) == target.original,
-                              preparedSelection == nil || self.selectedRange(element) == preparedSelection,
-                              target.value == nil || self.stringAttribute(kAXValueAttribute, from: element) == target.value else { return .notStarted }
-                        _ = AXUIElementSetAttributeValue(element, kAXSelectedTextAttribute as CFString, inserted as CFTypeRef)
-                        return .attempted
-                    }
+                    guard self.isTargetCurrent(target),
+                          self.stringAttribute(kAXSelectedTextAttribute, from: element) == target.original,
+                          selectionAndValueMatch() else { return .notStarted }
+                    _ = AXHelper.setSelectedText(inserted, on: element)
+                    return .attempted
                 }
-                return self.submitPaste(inserted, target: target)
+                guard self.canPostKeyboardEvents(), let session = self.captureClipboard(),
+                      self.isTargetCurrent(target) else { return .notStarted }
+                clipboardSession = session
+                guard self.syncMain({ session.write(inserted) }) else {
+                    self.commandFailure = .clipboardUnavailable
+                    return .notStarted
+                }
+                return self.sendKeyboardShortcut(keyCode: KeyCode.v, flags: .maskCommand,
+                    extraGuard: { session.isOwned && selectionAndValueMatch() }) ? .attempted : .notStarted
             },
-            verify: { self.verify(element: element, expectedValue: expected, original: target.original,
-                                  inserted: inserted, initialValue: target.value,
-                                  acceptFocusedPaste: verifiesFocusedPaste) }
+            verify: { self.verify(expectedValue: expected, original: target.original,
+                                  inserted: inserted, initialValue: target.value) }
         )
+        // Відновлюємо буфер одразу після підтвердженого запису або завершення його перевірки.
+        syncMain { clipboardSession?.restoreIfOwned() }
         if outcome == .failed {
             restoreReadSelection()
         } else {
@@ -409,22 +426,11 @@ final class TextIOController {
         rawLog("[TextIO] replacement outcome=\(outcome)")
     }
 
-    private func submitPaste(_ text: String, target: TextTarget) -> ReplacementTransaction.Submission {
-        let session = syncMain { ClipboardSession(pasteboard: pasteboard) }
-        defer { syncMain { session.restoreIfOwned() } }
-        guard isTargetCurrent(target), syncMain({ session.write(text) }), isTargetCurrent(target) else { return .notStarted }
-        guard sendKeyboardShortcut(keyCode: KeyCode.v, flags: .maskCommand,
-                                   extraGuard: { self.syncMain { session.isOwned } }) else { return .notStarted }
-        // Буфер утримується короткий час для читання застосунком, а потім відновлюється в defer.
-        Thread.sleep(forTimeInterval: 0.15)
-        return .attempted
-    }
-
-    private func verify(element: AXUIElement, expectedValue: String?, original: String,
-                        inserted: String, initialValue: String?, acceptFocusedPaste: Bool = false) -> Bool {
-        let deadline = Date().addingTimeInterval(0.3)
+    private func verify(expectedValue: String?, original: String,
+                        inserted: String, initialValue: String?) -> Bool {
+        let deadline = ProcessInfo.processInfo.systemUptime + 0.45
         repeat {
-            guard isCommandContextCurrent() else { return false }
+            guard let element = currentCommandElement() else { return false }
             let value = stringAttribute(kAXValueAttribute, from: element)
             if ReplacementTextContract.verified(expectedValue: expectedValue, actualValue: value) { return true }
             // Без повного очікуваного документа точний результат має лишитися виділеним
@@ -433,64 +439,38 @@ final class TextIOController {
                stringAttribute(kAXSelectedTextAttribute, from: element) == inserted,
                (initialValue == nil || value != initialValue) { return true }
             Thread.sleep(forTimeInterval: 0.01)
-        } while Date() < deadline
-        // Monaco та вебредактори зберігають лише локальний зріз.
-        // Після успішно надісланого Cmd+V достатньо, що фокус лишився на тому самому елементі.
-        return acceptFocusedPaste && isCommandContextCurrent()
-    }
-
-    /// Заміна виділеного тексту в терміналі.
-    /// У термінальних емуляторах виділення мишкою є суто візуальним — сам шел (zsh/bash) про нього не знає,
-    /// тому звичайний Cmd+V просто вставляє текст на поточну позицію каретки (в кінець рядка).
-    /// Якщо виділено однорядкове слово чи фразу (до 120 символів), надсилаємо відповідну кількість Backspace
-    /// перед вставкою, що повністю видаляє виділений текст із промпту і вставляє перетворене слово.
-    private func replaceTerminalSelection(_ target: TextTarget, with replacement: String) -> ReplaceOutcome {
-        let count = target.original.count
-        let canBackspace = !target.original.contains(where: { $0.isNewline }) && count > 0 && count <= 120
-        let outcome = ReplacementTransaction.execute(
-            isCurrent: { self.isTargetCurrent(target) },
-            prepare: { self.isTargetCurrent(target) },
-            submit: {
-                guard self.isTargetCurrent(target) else { return .notStarted }
-                if canBackspace {
-                    return self.submitTerminalWord(replacement, backspaceCount: count, target: target)
-                } else {
-                    return self.submitPaste(replacement, target: target)
-                }
-            },
-            verify: { self.isTargetCurrent(target) }
-        )
-        record(outcome, target: target)
-        return outcome
+        } while ProcessInfo.processInfo.systemUptime < deadline
+        return false
     }
 
     private func replaceTerminalWord(_ target: TextTarget, with replacement: String,
                                      backspaceCount: Int) -> ReplaceOutcome {
+        guard canPostKeyboardEvents(), let value = target.value, let selection = target.selection, let range = target.replacementRange,
+              let expected = ReplacementTextContract.replacing(value, location: range.location, length: range.length,
+                                                               original: target.original, replacement: replacement),
+              let session = captureClipboard() else { return .failed }
+        defer { syncMain { session.restoreIfOwned() } }
         let outcome = ReplacementTransaction.execute(
             isCurrent: { self.isTargetCurrent(target) },
             prepare: {
-                guard self.snapshotIsFresh(target), backspaceCount > 0 else { return false }
-                return AppEnvironmentClassifier.terminalPromptLastWord(
-                    from: self.stringAttribute(kAXValueAttribute, from: target.element)
-                ) == target.original
+                guard self.snapshotIsFresh(target), self.selectedRange(target.element) == selection,
+                      self.stringAttribute(kAXSelectedTextAttribute, from: target.element)?.isEmpty != false,
+                      CGPreflightPostEventAccess() else { return false }
+                return self.syncMain { session.write(replacement) }
             },
-            submit: { self.submitTerminalWord(replacement, backspaceCount: backspaceCount, target: target) },
+            submit: { self.submitTerminalWord(backspaceCount: backspaceCount, session: session, target: target) },
             verify: {
-                let parsed = AppEnvironmentClassifier.terminalPromptLastWord(
-                    from: self.stringAttribute(kAXValueAttribute, from: target.element)
-                )
-                return parsed == replacement || self.isTargetCurrent(target)
+                self.verify(expectedValue: expected, original: target.original,
+                            inserted: replacement, initialValue: value)
             }
         )
         record(outcome, target: target)
         return outcome
     }
 
-    private func submitTerminalWord(_ text: String, backspaceCount: Int,
+    private func submitTerminalWord(backspaceCount: Int, session: ClipboardSession,
                                     target: TextTarget) -> ReplacementTransaction.Submission {
-        let session = syncMain { ClipboardSession(pasteboard: pasteboard) }
-        defer { syncMain { session.restoreIfOwned() } }
-        guard isTargetCurrent(target), syncMain({ session.write(text) }) else {
+        guard snapshotIsFresh(target), selectedRange(target.element) == target.selection else {
             return .notStarted
         }
         var didSubmit = false
@@ -505,7 +485,6 @@ final class TextIOController {
                                    extraGuard: { self.syncMain { session.isOwned } }) else {
             return didSubmit ? .attempted : .notStarted
         }
-        Thread.sleep(forTimeInterval: 0.15)
         return .attempted
     }
 
@@ -519,9 +498,14 @@ final class TextIOController {
                   let focus = currentFocus(), focus.pid == saved.pid, CFEqual(focus.window, saved.window) else { return .failed }
             // Фокус може перейти лише в редактор-нащадок саме цієї комірки.
             if isEditable(focus.element), isDescendant(focus.element, of: target.element),
-               stringAttribute(kAXValueAttribute, from: focus.element) == target.original {
+               ReplacementTextContract.verified(
+                   expectedValue: target.original, actualValue: stringAttribute(kAXValueAttribute, from: focus.element)
+               ) {
                 editor = focus.element
-                locked { context?.element = focus.element }
+                locked {
+                    context?.element = focus.element
+                    previousIdentity = (saved.pid, saved.window, focus.element, saved.identity)
+                }
                 break
             }
             Thread.sleep(forTimeInterval: 0.01)
@@ -533,141 +517,148 @@ final class TextIOController {
               let selected = makeTarget(text: target.text, original: target.original, element: editor,
                                         bundle: target.bundleIdentifier, origin: .copiedSelection,
                                         range: NSRange(location: 0, length: target.original.utf16.count)) else { return .failed }
-        // Використовує ту саму точну постумову цілого значення та виконавець однієї зміни.
-        return replace(selected, with: replacement)
+        let outcome = replace(selected, with: replacement)
+        if outcome == .successVerified, isTargetCurrent(selected),
+           ReplacementTextContract.verified(expectedValue: replacement, actualValue: stringAttribute(kAXValueAttribute, from: editor)) {
+            // Залишаємо весь результат виділеним для наступного кроку циклу.
+            _ = sendKeyboardShortcut(keyCode: KeyCode.a, flags: .maskCommand)
+        }
+        return outcome
     }
 
     // MARK: Володіння clipboard
 
-    private func copySelection() -> String? {
-        guard isCommandContextCurrent() else { return nil }
-        let session = syncMain { ClipboardSession(pasteboard: pasteboard) }
-        defer { syncMain { session.restoreIfOwned() } }
-        guard syncMain({ session.write("") }) else { return nil }
-        let baseline = syncMain { pasteboard.changeCount }
-        guard sendKeyboardShortcut(keyCode: KeyCode.c, flags: .maskCommand) else { return nil }
-        let deadline = Date().addingTimeInterval(0.4)
-        repeat {
-            guard isCommandContextCurrent() else { return nil }
-            let result: (Int, String?) = syncMain { (pasteboard.changeCount, pasteboard.string(forType: .string)) }
-            if result.0 != baseline, let copied = result.1, !copied.isEmpty {
-                // Відповідь копіювання не має токена операції. Її версія приймається лише
-                // після незалежного AX-підтвердження цього виділення, щоб не затерти зовнішню копію.
-                if let element = locked({ context?.element }),
-                   stringAttribute(kAXSelectedTextAttribute, from: element) == copied {
-                    syncMain { session.adoptVerifiedCopy(changeCount: result.0) }
-                }
-                return copied
-            }
-            Thread.sleep(forTimeInterval: 0.01)
-        } while Date() < deadline
+    private func captureClipboard() -> ClipboardSession? {
+        if let session = syncMain({ ClipboardSession(pasteboard: pasteboard) }) {
+            return session
+        }
+        commandFailure = .clipboardUnavailable
         return nil
     }
 
-    // MARK: Системні знімки
+    private func copySelection() -> String? {
+        guard isCommandContextCurrent(), canPostKeyboardEvents(), let session = captureClipboard() else { return nil }
+        defer { syncMain { session.restoreIfOwned() } }
+        let baseline = session.snapshotChangeCount
+        guard sendKeyboardShortcut(keyCode: KeyCode.c, flags: .maskCommand,
+                                  extraGuard: { self.syncMain { self.pasteboard.changeCount == baseline } }) else { return nil }
+        let deadline = ProcessInfo.processInfo.systemUptime + 0.4
+        repeat {
+            guard isCommandContextCurrent() else { return nil }
+            let result: (Int, String?) = syncMain {
+                let revision = pasteboard.changeCount
+                guard revision != baseline else { return (revision, nil) }
+                let copied = pasteboard.string(forType: .string)
+                return (revision, pasteboard.changeCount == revision ? copied : nil)
+            }
+            if result.0 != baseline, let copied = result.1, !copied.isEmpty {
+                // Відповідь копіювання не має токена операції. Її версія приймається лише
+                // після незалежного AX-підтвердження цього виділення, щоб не затерти зовнішню копію.
+                guard let element = currentCommandElement() else { return nil }
+                let selectedText = stringAttribute(kAXSelectedTextAttribute, from: element)
+                return syncMain {
+                    guard pasteboard.changeCount == result.0 else { return nil }
+                    if ReplacementTextContract.verified(expectedValue: copied, actualValue: selectedText) {
+                        session.adoptVerifiedCopy(changeCount: result.0)
+                    }
+                    return copied
+                }
+            }
+            Thread.sleep(forTimeInterval: 0.01)
+        } while ProcessInfo.processInfo.systemUptime < deadline
+        return nil
+    }
+
+    // MARK: Системні знімки (делеговано у потокобезпечний AXHelper)
 
     private func currentFocus() -> (pid: pid_t, bundle: String?, window: AXUIElement, element: AXUIElement)? {
-        syncMain {
-            guard let app = NSWorkspace.shared.frontmostApplication else { return nil }
-            let axApp = AXUIElementCreateApplication(app.processIdentifier)
-            guard let window = elementAttribute(kAXFocusedWindowAttribute, from: axApp) else { return nil }
-            let system = AXUIElementCreateSystemWide()
-            guard let element = elementAttribute(kAXFocusedUIElementAttribute, from: axApp)
-                    ?? elementAttribute(kAXFocusedUIElementAttribute, from: window)
-                    ?? elementAttribute(kAXFocusedUIElementAttribute, from: system) else { return nil }
-            var pid: pid_t = 0
-            guard AXUIElementGetPid(element, &pid) == .success, pid == app.processIdentifier else { return nil }
-            return (pid, app.bundleIdentifier, window, element)
-        }
+        AXHelper.currentFocus()
     }
 
     private func stringAttribute(_ name: String, from element: AXUIElement) -> String? {
-        syncMain {
-            var value: CFTypeRef?
-            guard AXUIElementCopyAttributeValue(element, name as CFString, &value) == .success else { return nil }
-            return value as? String
-        }
+        AXHelper.stringAttribute(name, from: element)
     }
 
     private func elementAttribute(_ name: String, from element: AXUIElement) -> AXUIElement? {
-        syncMain {
-            var value: CFTypeRef?
-            guard AXUIElementCopyAttributeValue(element, name as CFString, &value) == .success,
-                  let value, CFGetTypeID(value) == AXUIElementGetTypeID() else { return nil }
-            return (value as! AXUIElement)
-        }
+        AXHelper.elementAttribute(name, from: element)
     }
 
     private func selectedRange(_ element: AXUIElement) -> NSRange? {
-        syncMain {
-            var value: CFTypeRef?
-            guard AXUIElementCopyAttributeValue(element, kAXSelectedTextRangeAttribute as CFString, &value) == .success,
-                  let value, CFGetTypeID(value) == AXValueGetTypeID() else { return nil }
-            var range = CFRange()
-            guard AXValueGetValue(value as! AXValue, .cfRange, &range), range.location >= 0, range.length >= 0 else { return nil }
-            return NSRange(location: range.location, length: range.length)
-        }
+        AXHelper.selectedRange(element)
     }
 
     private func isSettable(_ name: String, _ element: AXUIElement) -> Bool {
-        syncMain {
-            var settable: DarwinBoolean = false
-            return AXUIElementIsAttributeSettable(element, name as CFString, &settable) == .success && settable.boolValue
-        }
+        AXHelper.isSettable(name, element)
     }
 
     private func setSelection(_ range: NSRange, element: AXUIElement) -> Bool {
-        syncMain {
-            guard isCommandContextCurrent() else { return false }
-            var cfRange = CFRange(location: range.location, length: range.length)
-            guard let value = AXValueCreate(.cfRange, &cfRange) else { return false }
-            return AXUIElementSetAttributeValue(element, kAXSelectedTextRangeAttribute as CFString, value) == .success
-        }
+        guard isCommandContextCurrent() else { return false }
+        return AXHelper.setSelectedTextRange(range, on: element)
+    }
+
+    private func isSecureField(_ element: AXUIElement) -> Bool {
+        let attrs = AXHelper.copyMultipleAttributes([kAXRoleAttribute, kAXSubroleAttribute], from: element)
+        let subrole = attrs[kAXSubroleAttribute] as? String
+        let role = attrs[kAXRoleAttribute] as? String
+        return subrole == kAXSecureTextFieldSubrole || role == kAXSecureTextFieldSubrole
     }
 
     private func isEditable(_ element: AXUIElement) -> Bool {
-        if let role = stringAttribute(kAXRoleAttribute, from: element), role == kAXSecureTextFieldSubrole { return false }
-        if stringAttribute(kAXSubroleAttribute, from: element) == kAXSecureTextFieldSubrole { return false }
-        if boolAttribute("AXEditable", from: element) == true { return true }
-        if elementAttribute("AXEditableAncestor", from: element) != nil { return true }
-        let role = stringAttribute(kAXRoleAttribute, from: element) ?? ""
+        if isSecureField(element) { return false }
+        let attrs = AXHelper.copyMultipleAttributes([
+            "AXEditable",
+            "AXEditableAncestor",
+            kAXRoleAttribute,
+            kAXFocusedAttribute,
+        ], from: element)
+        if (attrs["AXEditable"] as? Bool) == true { return true }
+        if let ancestor = attrs["AXEditableAncestor"],
+           CFGetTypeID(ancestor as CFTypeRef) == AXUIElementGetTypeID() {
+            return true
+        }
+        let role = (attrs[kAXRoleAttribute] as? String) ?? ""
         if [kAXTextAreaRole, kAXTextFieldRole, kAXComboBoxRole, "AXSearchField"].contains(role) { return true }
-        guard boolAttribute(kAXFocusedAttribute, from: element) == true else { return false }
+        guard (attrs[kAXFocusedAttribute] as? Bool) == true else { return false }
         if role == "AXWebArea" && isSettable("AXSelectedTextMarkerRange", element) { return true }
         if isSettable(kAXValueAttribute, element) || isSettable(kAXSelectedTextAttribute, element)
             || isSettable(kAXSelectedTextRangeAttribute, element) { return true }
-        let webIdentity = [stringAttribute(kAXRoleDescriptionAttribute, from: element),
-                           stringAttribute(kAXIdentifierAttribute, from: element),
-                           stringAttribute("AXDOMIdentifier", from: element), domClasses(element)]
-            .compactMap { $0?.lowercased() }.joined(separator: " ")
+        let webAttrs = AXHelper.copyMultipleAttributes([
+            kAXRoleDescriptionAttribute,
+            kAXIdentifierAttribute,
+            "AXDOMIdentifier",
+            "AXDOMClassList",
+        ], from: element)
+        let domClassList = (webAttrs["AXDOMClassList"] as? [String])?.joined(separator: " ")
+        let webIdentity = [
+            webAttrs[kAXRoleDescriptionAttribute] as? String,
+            webAttrs[kAXIdentifierAttribute] as? String,
+            webAttrs["AXDOMIdentifier"] as? String,
+            domClassList,
+        ].compactMap { $0?.lowercased() }.joined(separator: " ")
         return role == "AXGroup" && ["contenteditable", "textarea", "textbox", "inputarea", "monaco"]
             .contains(where: webIdentity.contains)
     }
 
-    private func boolAttribute(_ name: String, from element: AXUIElement) -> Bool? {
-        syncMain {
-            var value: CFTypeRef?
-            guard AXUIElementCopyAttributeValue(element, name as CFString, &value) == .success else { return nil }
-            return value as? Bool
-        }
-    }
-
     private func identity(_ element: AXUIElement) -> AppEnvironmentClassifier.ElementIdentity {
-        AppEnvironmentClassifier.ElementIdentity(
-            role: stringAttribute(kAXRoleAttribute, from: element),
-            title: stringAttribute(kAXTitleAttribute, from: element),
-            description: stringAttribute(kAXDescriptionAttribute, from: element),
-            identifier: [stringAttribute(kAXIdentifierAttribute, from: element),
-                         stringAttribute("AXDOMIdentifier", from: element), domClasses(element)]
-                .compactMap { $0 }.joined(separator: " "))
-    }
-
-    private func domClasses(_ element: AXUIElement) -> String? {
-        syncMain {
-            var value: CFTypeRef?
-            guard AXUIElementCopyAttributeValue(element, "AXDOMClassList" as CFString, &value) == .success else { return nil }
-            return (value as? [String])?.joined(separator: " ")
-        }
+        let attrs = AXHelper.copyMultipleAttributes([
+            kAXRoleAttribute,
+            kAXTitleAttribute,
+            kAXDescriptionAttribute,
+            kAXIdentifierAttribute,
+            "AXDOMIdentifier",
+            "AXDOMClassList",
+        ], from: element)
+        let domClassList = (attrs["AXDOMClassList"] as? [String])?.joined(separator: " ")
+        return AppEnvironmentClassifier.ElementIdentity(
+            role: attrs[kAXRoleAttribute] as? String,
+            title: attrs[kAXTitleAttribute] as? String,
+            description: attrs[kAXDescriptionAttribute] as? String,
+            identifier: [
+                attrs[kAXIdentifierAttribute] as? String,
+                attrs["AXDOMIdentifier"] as? String,
+                domClassList,
+            ].compactMap { $0 }.joined(separator: " ")
+        )
     }
 
     /// Визначає, чи є елемент у середовищі IDE дійсною поверхнею редагування.
@@ -696,17 +687,36 @@ final class TextIOController {
         var current = element
         for _ in 0..<12 {
             guard let parent = elementAttribute(kAXParentAttribute, from: current) else { break }
-            let role = stringAttribute(kAXRoleAttribute, from: parent)
+            let attrs = AXHelper.copyMultipleAttributes([
+                kAXRoleAttribute,
+                kAXTitleAttribute,
+                kAXDescriptionAttribute,
+                kAXIdentifierAttribute,
+                "AXDOMIdentifier",
+                "AXDOMClassList",
+            ], from: parent)
+            let role = attrs[kAXRoleAttribute] as? String
             if role == kAXWindowRole || role == kAXApplicationRole { break }
-            result.append(identity(parent))
+            let domClassList = (attrs["AXDOMClassList"] as? [String])?.joined(separator: " ")
+            result.append(AppEnvironmentClassifier.ElementIdentity(
+                role: role,
+                title: attrs[kAXTitleAttribute] as? String,
+                description: attrs[kAXDescriptionAttribute] as? String,
+                identifier: [
+                    attrs[kAXIdentifierAttribute] as? String,
+                    attrs["AXDOMIdentifier"] as? String,
+                    domClassList,
+                ].compactMap { $0 }.joined(separator: " ")
+            ))
             current = parent
         }
         return result
     }
 
     private func classify(bundleIdentifier: String?, element: AXUIElement) -> AppEnvironmentClassifier.AppKind {
-        AppEnvironmentClassifier.classify(bundleIdentifier: bundleIdentifier,
-                                          focusedElement: identity(element), ancestors: ancestors(element))
+        let kind = AppEnvironmentClassifier.appKind(bundleIdentifier: bundleIdentifier)
+        guard kind == .codeEditor else { return kind }
+        return isIntegratedTerminal(element) ? .integratedTerminal : .codeEditor
     }
 
     func isIntegratedTerminal(_ focusedElement: AXUIElement?) -> Bool {
@@ -717,14 +727,30 @@ final class TextIOController {
     }
 
     private func isConfirmedGrid(_ element: AXUIElement) -> Bool {
-        let parent = elementAttribute(kAXParentAttribute, from: element)
+        let attrs = AXHelper.copyMultipleAttributes([
+            kAXRoleAttribute,
+            kAXSubroleAttribute,
+            kAXRoleDescriptionAttribute,
+            kAXIdentifierAttribute,
+            kAXParentAttribute,
+        ], from: element)
+        let parentAttrs: [String: Any]
+        if let parentRef = attrs[kAXParentAttribute],
+           CFGetTypeID(parentRef as CFTypeRef) == AXUIElementGetTypeID() {
+            let parent = parentRef as! AXUIElement
+            AXHelper.configureTimeout(parent)
+            parentAttrs = AXHelper.copyMultipleAttributes([kAXRoleAttribute, kAXRoleDescriptionAttribute], from: parent)
+        } else {
+            parentAttrs = [:]
+        }
         return AppEnvironmentClassifier.isConfirmedGridContext(
-            role: stringAttribute(kAXRoleAttribute, from: element),
-            subrole: stringAttribute(kAXSubroleAttribute, from: element),
-            roleDescription: stringAttribute(kAXRoleDescriptionAttribute, from: element),
-            identifier: stringAttribute(kAXIdentifierAttribute, from: element),
-            parentRole: parent.flatMap { stringAttribute(kAXRoleAttribute, from: $0) },
-            parentDescription: parent.flatMap { stringAttribute(kAXRoleDescriptionAttribute, from: $0) })
+            role: attrs[kAXRoleAttribute] as? String,
+            subrole: attrs[kAXSubroleAttribute] as? String,
+            roleDescription: attrs[kAXRoleDescriptionAttribute] as? String,
+            identifier: attrs[kAXIdentifierAttribute] as? String,
+            parentRole: parentAttrs[kAXRoleAttribute] as? String,
+            parentDescription: parentAttrs[kAXRoleDescriptionAttribute] as? String
+        )
     }
 
     private func isDescendant(_ element: AXUIElement, of ancestor: AXUIElement) -> Bool {
@@ -740,9 +766,17 @@ final class TextIOController {
     /// Надсилання синтетичної комбінації клавіш із обов'язковою апаратною паузою 20 мс між keyDown та keyUp.
     /// Без паузи черга подій Chromium та Electron (VS Code, Antigravity, Chrome) зливає події
     /// з однаковими timestamp або взагалі їх ігнорує.
+    private func canPostKeyboardEvents() -> Bool {
+        guard CGPreflightPostEventAccess() else {
+            commandFailure = .postingEventsUnavailable
+            return false
+        }
+        return true
+    }
+
     private func sendKeyboardShortcut(keyCode: CGKeyCode, flags: CGEventFlags,
                                       extraGuard: () -> Bool = { true }) -> Bool {
-        guard Diagnostics.accessibilityTrusted(prompt: false), isCommandContextCurrent(), extraGuard(),
+        guard canPostKeyboardEvents(),
               let source = CGEventSource(stateID: .hidSystemState),
               let down = CGEvent(keyboardEventSource: source, virtualKey: keyCode, keyDown: true),
               let up = CGEvent(keyboardEventSource: source, virtualKey: keyCode, keyDown: false) else { return false }
@@ -750,8 +784,12 @@ final class TextIOController {
             event.flags = flags
             event.setIntegerValueField(.eventSourceUserData, value: freePuntoSyntheticEventMarker)
         }
-        guard isCommandContextCurrent(), extraGuard() else { return false }
-        down.post(tap: .cghidEventTap)
+        let posted = syncMain {
+            guard isCommandContextCurrent(), extraGuard() else { return false }
+            down.post(tap: .cghidEventTap)
+            return true
+        }
+        guard posted else { return false }
         Thread.sleep(forTimeInterval: 0.02)
         up.post(tap: .cghidEventTap)
         return true
@@ -768,48 +806,4 @@ private enum KeyCode {
     static let leftArrow: CGKeyCode = 123
     static let rightArrow: CGKeyCode = 124
     static let delete: CGKeyCode = 51
-}
-
-/// Доступ до pasteboard лише з головного потоку; зберігаються дані всіх оголошених типів.
-private final class ClipboardSession {
-    private let pasteboard: NSPasteboard
-    private let snapshot: [[NSPasteboard.PasteboardType: Data]]
-    private var ownership = ClipboardOwnership()
-
-    init(pasteboard: NSPasteboard) {
-        self.pasteboard = pasteboard
-        snapshot = pasteboard.pasteboardItems?.map { item in
-            Dictionary(uniqueKeysWithValues: item.types.compactMap { type in item.data(forType: type).map { (type, $0) } })
-        } ?? []
-    }
-
-    var isOwned: Bool { ownership.canRestore(currentChangeCount: pasteboard.changeCount) }
-
-    func write(_ text: String) -> Bool {
-        let item = NSPasteboardItem()
-        item.setString(text, forType: .string)
-        item.setString("", forType: NSPasteboard.PasteboardType("org.nspasteboard.TransientType"))
-        item.setString("", forType: NSPasteboard.PasteboardType("org.nspasteboard.ConcealedType"))
-        pasteboard.clearContents()
-        ownership.recordOwnedWrite(changeCount: pasteboard.changeCount)
-        let ok = pasteboard.writeObjects([item])
-        ownership.recordOwnedWrite(changeCount: pasteboard.changeCount)
-        return ok
-    }
-
-    func adoptVerifiedCopy(changeCount: Int) {
-        guard pasteboard.changeCount == changeCount else { return }
-        ownership.recordOwnedWrite(changeCount: changeCount)
-    }
-
-    func restoreIfOwned() {
-        guard isOwned else { return }
-        let items = snapshot.map { data in
-            let item = NSPasteboardItem()
-            for (type, value) in data { item.setData(value, forType: type) }
-            return item
-        }
-        pasteboard.clearContents()
-        if !items.isEmpty { pasteboard.writeObjects(items) }
-    }
 }

@@ -4,6 +4,9 @@ import PuntoCore
 
 // * -- Перемикання системної розкладки macOS --
 final class InputSourceController {
+    private var cachedActiveLanguages: [PuntoLanguage]?
+    private var cachedSourcesByLanguage: [PuntoLanguage: TISInputSource] = [:]
+
     private struct InputSourceCandidate {
         let source: TISInputSource
         let score: Int
@@ -34,6 +37,7 @@ final class InputSourceController {
 
     // * -- Отримання списку активних мов --
     func activeLanguages() -> [PuntoLanguage] {
+        if let cachedActiveLanguages { return cachedActiveLanguages }
         guard let categoryKey = kTISPropertyInputSourceCategory,
             let keyboardCategory = kTISCategoryKeyboardInputSource
         else {
@@ -71,11 +75,21 @@ final class InputSourceController {
         }
 
         let result = PuntoLanguage.allCases.filter { active.contains($0) }
-        return result.isEmpty ? PuntoLanguage.allCases : result
+        guard !result.isEmpty else { return PuntoLanguage.allCases }
+        cachedActiveLanguages = result
+        return result
+    }
+
+    func invalidateActiveLanguages() {
+        cachedActiveLanguages = nil
+        cachedSourcesByLanguage.removeAll()
     }
 
     // Шукаємо selectable keyboard input source за мовним кодом або назвою розкладки.
     private func findInputSource(for language: PuntoLanguage) -> TISInputSource? {
+        if let cached = cachedSourcesByLanguage[language] {
+            return cached
+        }
         guard let categoryKey = kTISPropertyInputSourceCategory,
             let keyboardCategory = kTISCategoryKeyboardInputSource
         else {
@@ -108,7 +122,11 @@ final class InputSourceController {
             candidates.append(InputSourceCandidate(source: source, score: score))
         }
 
-        return candidates.min { lhs, rhs in lhs.score < rhs.score }?.source
+        let best = candidates.min { lhs, rhs in lhs.score < rhs.score }?.source
+        if let best {
+            cachedSourcesByLanguage[language] = best
+        }
+        return best
     }
 
     // Відкидаємо джерела, які не можна вибрати.
@@ -157,15 +175,13 @@ final class InputSourceController {
 
     // Перевіряємо, чи збігається назва input source з мовою PuntoLanguage.
     private func sourceNameMatchScore(_ source: TISInputSource, language: PuntoLanguage) -> Int? {
-        let identifier = stringProperty(kTISPropertyInputSourceID, from: source)?.lowercased()
-        let localizedName = stringProperty(kTISPropertyLocalizedName, from: source)?.lowercased()
-        let values = [identifier, localizedName].compactMap { $0 }
-
-        for value in values {
-            if language.preferredInputSourceIDs.contains(value) {
-                return 0
-            }
+        let identifier = stringProperty(kTISPropertyInputSourceID, from: source)
+        if let identifier, let priority = language.inputSourceIDPriority(identifier) {
+            return priority
         }
+
+        let localizedName = stringProperty(kTISPropertyLocalizedName, from: source)?.lowercased()
+        let values = [identifier?.lowercased(), localizedName].compactMap { $0 }
 
         for value in values {
             if language.inputSourceNameHints.contains(where: { value.contains($0) }) {
@@ -182,40 +198,5 @@ final class InputSourceController {
             return nil
         }
         return Unmanaged<AnyObject>.fromOpaque(value).takeUnretainedValue() as? String
-    }
-}
-
-// * -- Розширення для отримання пріоритетних ідентифікаторів та підказок назв розкладок для кожної мови --
-private extension PuntoLanguage {
-    var preferredInputSourceIDs: Set<String> {
-        switch self {
-        case .english:
-            return [
-                "com.apple.keylayout.abc",
-                "com.apple.keylayout.us",
-            ]
-        case .russian:
-            return [
-                "com.apple.keylayout.russian",
-                "com.apple.keylayout.russian-pc",
-                "com.apple.keylayout.russianwin",
-            ]
-        case .ukrainian:
-            return [
-                "com.apple.keylayout.ukrainian",
-                "com.apple.keylayout.ukrainian-pc",
-            ]
-        }
-    }
-
-    var inputSourceNameHints: [String] {
-        switch self {
-        case .english:
-            return ["abc", "english", "u.s."]
-        case .russian:
-            return ["russian", "ru-"]
-        case .ukrainian:
-            return ["ukrainian", "uk-"]
-        }
     }
 }

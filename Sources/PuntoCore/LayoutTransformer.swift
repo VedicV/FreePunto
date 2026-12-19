@@ -76,31 +76,47 @@ public enum LayoutTransformer {
             return text
         }
 
+        let dynamicTable = DynamicLayoutMapper.shared.translationTable(from: source, to: target)
+
         // Обробка трикрапки наприкінці (зберігаємо '...', якщо це очевидна пунктуаційна крапка)
-        if (source == .english && (target == .russian || target == .ukrainian)) {
+        if source == .english && (target == .russian || target == .ukrainian) {
             let dotsCount = text.reversed().prefix(while: { $0 == "." }).count
             if dotsCount >= 2 {
                 let prefix = text.dropLast(dotsCount)
                 let suffix = text.suffix(dotsCount)
-                let transformedPrefix = prefix.map { character in
-                    transformSingleCharacter(character, from: source, to: target)
+                var result = String()
+                result.reserveCapacity(text.count)
+                for character in prefix {
+                    result.append(transformSingleCharacter(character, from: source, to: target, dynamicTable: dynamicTable))
                 }
-                return String(transformedPrefix) + String(suffix)
+                result.append(contentsOf: suffix)
+                return result
             }
         }
 
-        let transformed = text.map { character in
-            transformSingleCharacter(character, from: source, to: target)
+        var result = String()
+        result.reserveCapacity(text.count)
+        for character in text {
+            result.append(transformSingleCharacter(character, from: source, to: target, dynamicTable: dynamicTable))
         }
-        return String(transformed)
+        return result
     }
 
     // * -- Перетворення одного символу --
     public static func transformSingleCharacter(_ character: Character, from source: PuntoLanguage, to target: PuntoLanguage) -> Character {
         guard source != target else { return character }
+        let dynamicTable = DynamicLayoutMapper.shared.translationTable(from: source, to: target)
+        return transformSingleCharacter(character, from: source, to: target, dynamicTable: dynamicTable)
+    }
 
+    private static func transformSingleCharacter(
+        _ character: Character,
+        from source: PuntoLanguage,
+        to target: PuntoLanguage,
+        dynamicTable: [Character: Character]?
+    ) -> Character {
         // 1. Спочатку пробуємо динамічний системний маппер UCKeyTranslate
-        if let dynamicChar = DynamicLayoutMapper.shared.translateCharacter(character, from: source, to: target) {
+        if let dynamicChar = dynamicTable?[character] {
             return dynamicChar
         }
 

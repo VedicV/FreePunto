@@ -87,6 +87,16 @@ public enum AppEnvironmentClassifier {
         "com.google.antigravity",
         "com.google.antigravity-ide",
         "com.openai.codex",
+        "com.exafunction.windsurf",
+    ]
+
+    // * -- Electron-застосунки, що потребують ввімкнення ручної доступності (AXManualAccessibility) --
+    private static let electronAccessibilityBundleIdentifiers: Set<String> = [
+        "com.anthropic.claudefordesktop",
+        "com.tinyspeck.slackmacgap",
+        "com.hnc.Discord",
+        "notion.id",
+        "md.obsidian",
     ]
 
     /// Ідентичність одного AX-елемента. Навмисно не містить редаговане значення та назву вікна.
@@ -222,15 +232,28 @@ public enum AppEnvironmentClassifier {
         "org.mozilla.firefoxdeveloperedition",
         "org.mozilla.nightly",
         "org.mozilla.firefoxnightly",
+        "app.zen-browser.zen",
         "com.apple.Safari",
         "com.apple.SafariTechnologyPreview",
+        "com.kagi.kagimacOS",
         "com.brave.Browser",
         "com.microsoft.edgemac",
         "com.operasoftware.Opera",
         "com.operasoftware.OperaGX",
         "company.thebrowser.Browser",
+        "company.thebrowser.dia",
+        "ai.perplexity.comet",
+        "com.openai.atlas",
         "com.vivaldi.Vivaldi",
         "org.chromium.Chromium",
+    ]
+
+    private static let firefoxBundleIdentifiers: Set<String> = [
+        "org.mozilla.firefox",
+        "org.mozilla.firefoxdeveloperedition",
+        "org.mozilla.nightly",
+        "org.mozilla.firefoxnightly",
+        "app.zen-browser.zen",
     ]
 
     private static let chromiumBundleIdentifiers: Set<String> = [
@@ -240,9 +263,21 @@ public enum AppEnvironmentClassifier {
         "com.microsoft.edgemac",
         "com.operasoftware.Opera",
         "com.operasoftware.OperaGX",
+        "company.thebrowser.Browser",
+        "company.thebrowser.dia",
+        "ai.perplexity.comet",
+        "com.openai.atlas",
         "com.vivaldi.Vivaldi",
         "org.chromium.Chromium",
     ]
+
+    // * -- Перевірка, чи потребує застосунок AXManualAccessibility / AXEnhancedUserInterface --
+    public static func needsManualAccessibility(bundleIdentifier: String?) -> Bool {
+        guard let bundleIdentifier else { return false }
+        return isChromium(bundleIdentifier: bundleIdentifier)
+            || isVSCodeFamily(bundleIdentifier: bundleIdentifier)
+            || electronAccessibilityBundleIdentifiers.contains(bundleIdentifier)
+    }
 
     // * -- Перевірка, чи є застосунок веб-браузером --
     public static func isBrowser(bundleIdentifier: String?) -> Bool {
@@ -260,17 +295,6 @@ public enum AppEnvironmentClassifier {
     public static func isMail(bundleIdentifier: String?) -> Bool {
         guard let bundleIdentifier else { return false }
         return bundleIdentifier == "com.apple.mail"
-    }
-
-    // Визначає вузький виняток для компонентів, які не повертають повний AXValue після paste.
-    public static func allowsFocusedPasteVerification(
-        bundleIdentifier: String?,
-        isConfirmedEditorSurface: Bool,
-        isCopiedBrowserSelection: Bool
-    ) -> Bool {
-        (isVSCodeFamily(bundleIdentifier: bundleIdentifier) && isConfirmedEditorSurface)
-            || (isChromium(bundleIdentifier: bundleIdentifier) && isCopiedBrowserSelection)
-            || isMail(bundleIdentifier: bundleIdentifier)
     }
 
     // * -- Визначення типу застосунку за bundleIdentifier та контекстом елемента --
@@ -301,6 +325,18 @@ public enum AppEnvironmentClassifier {
     public static func terminalPromptTarget(from axValue: String?) -> TerminalPromptTarget? {
         guard let word = terminalPromptLastWord(from: axValue) else { return nil }
         return TerminalPromptTarget(word: word, backspaceCount: word.count)
+    }
+
+    /// Для Backspace потрібна каретка в кінці незмінного промпту без виділення.
+    public static func terminalEditableSuffix(
+        in value: String, selectionLocation: Int, selectionLength: Int
+    ) -> TerminalPromptTarget? {
+        guard selectionLength == 0, selectionLocation == value.utf16.count,
+              let target = terminalPromptTarget(from: value),
+              target.backspaceCount == target.word.utf16.count,
+              !target.word.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains),
+              value.utf8.suffix(target.word.utf8.count).elementsEqual(target.word.utf8) else { return nil }
+        return target
     }
 
     // Парсер навмисно відкидає вивід, порожній промпт і фрагменти оформлення промпту.
@@ -377,8 +413,7 @@ public enum AppEnvironmentClassifier {
     // * -- Для org.mozilla.firefox AXSelectedTextRange нестабільний і не повинен використовуватися --
     public static func isFirefox(bundleIdentifier: String?) -> Bool {
         guard let bundleIdentifier else { return false }
-        return ["org.mozilla.firefox", "org.mozilla.firefoxdeveloperedition",
-                "org.mozilla.nightly", "org.mozilla.firefoxnightly"].contains(bundleIdentifier)
+        return firefoxBundleIdentifiers.contains(bundleIdentifier)
     }
 
     public static func supportsAXSelectedTextRange(bundleIdentifier: String?) -> Bool {

@@ -13,52 +13,103 @@ enum Diagnostics {
 
     // * -- Відкриття Системних параметрів на сторінці Доступності --
     static func openAccessibilitySettings() {
-        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
-            NSWorkspace.shared.open(url)
-        }
+        openPrivacySettings("Privacy_Accessibility")
     }
 
     // * -- Відкриття Системних параметрів на сторінці Моніторингу вводу --
     static func openInputMonitoringSettings() {
-        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ListenEvent") {
-            NSWorkspace.shared.open(url)
-        }
+        openPrivacySettings("Privacy_ListenEvent")
+    }
+
+    private static func openPrivacySettings(_ pane: String) {
+        let base = "x-apple.systempreferences:com.apple.preference.security"
+        if let url = URL(string: "\(base)?\(pane)"), NSWorkspace.shared.open(url) { return }
+        if let url = URL(string: base) { NSWorkspace.shared.open(url) }
     }
 
     // * -- Відображення вікна з інформацією про стан дозволів доступності --
-    static func showPermissionsWindow(language: InterfaceLanguage = .systemDefault) {
+    static func showPermissionsWindow(hotKeysActive: Bool, language: InterfaceLanguage) {
         guard Thread.isMainThread else {
             DispatchQueue.main.async {
-                showPermissionsWindow(language: language)
+                showPermissionsWindow(hotKeysActive: hotKeysActive, language: language)
             }
             return
         }
 
         let trusted = accessibilityTrusted(prompt: false)
+        let canListen = CGPreflightListenEventAccess()
+        let canPost = CGPreflightPostEventAccess()
+        let checks: [(AppText.Key, Bool)] = [
+            (.accessibilityStatus, trusted),
+            (.inputMonitoringStatus, canListen),
+            (.hotKeysStatus, hotKeysActive),
+            (.postingEventsStatus, canPost),
+        ]
+        var lines = checks.map { key, available in
+            "\(AppText.get(key, language)) — \(AppText.get(available ? .permissionAvailable : .permissionUnavailable, language))"
+        }
+        if #available(macOS 15.4, *) {
+            let pasteboardStatusKey: AppText.Key
+            switch NSPasteboard.general.accessBehavior {
+            case .alwaysAllow:
+                pasteboardStatusKey = .pasteboardAlwaysAllow
+            case .alwaysDeny:
+                pasteboardStatusKey = .pasteboardDenied
+            case .default, .ask:
+                pasteboardStatusKey = .pasteboardAsk
+            @unknown default:
+                pasteboardStatusKey = .pasteboardAsk
+            }
+            lines.append("\(AppText.get(.pasteboardStatus, language)) — \(AppText.get(pasteboardStatusKey, language))")
+        }
         let alert = NSAlert()
         alert.messageText = AppText.get(.permissionsTitle, language)
-        alert.informativeText = trusted
-            ? AppText.get(.permissionsEnabledDetail, language)
-            : AppText.get(.permissionsMissingDetail, language)
+        alert.informativeText = lines.joined(separator: "\n") + "\n\n" + AppText.get(.permissionsDetail, language)
 
         alert.addButton(withTitle: AppText.get(.openAccessibility, language))
         alert.addButton(withTitle: AppText.get(.openInputMonitoring, language))
         let closeButton = alert.addButton(withTitle: AppText.get(.close, language))
         closeButton.keyEquivalent = "\u{1b}"
 
-        NSApp.activate(ignoringOtherApps: true)
+        NSApp.activate()
 
         let response = alert.runModal()
         switch response {
         case .alertFirstButtonReturn:
             if !trusted {
                 _ = accessibilityTrusted(prompt: true)
+            } else if !canPost {
+                _ = CGRequestPostEventAccess()
             }
             openAccessibilitySettings()
         case .alertSecondButtonReturn:
+            if !canListen && !hotKeysActive {
+                _ = CGRequestListenEventAccess()
+            }
             openInputMonitoringSettings()
         default:
             break
+        }
+    }
+
+    // * -- Підказка про потребу підтвердження автозапуску в Системних параметрах --
+    static func showLoginItemApprovalAlert(language: InterfaceLanguage) {
+        guard Thread.isMainThread else {
+            DispatchQueue.main.async {
+                showLoginItemApprovalAlert(language: language)
+            }
+            return
+        }
+        let alert = NSAlert()
+        alert.alertStyle = .informational
+        alert.messageText = AppText.get(.loginItemRequiresApproval, language)
+        alert.informativeText = AppText.get(.loginItemRequiresApprovalDetail, language)
+        alert.addButton(withTitle: AppText.get(.openLoginItems, language))
+        let closeButton = alert.addButton(withTitle: AppText.get(.close, language))
+        closeButton.keyEquivalent = "\u{1b}"
+        NSApp.activate()
+        if alert.runModal() == .alertFirstButtonReturn {
+            LaunchAtLoginController.openLoginItemsSettings()
         }
     }
 
@@ -75,7 +126,7 @@ enum Diagnostics {
         alert.messageText = message
         alert.informativeText = detail ?? ""
         alert.addButton(withTitle: "OK")
-        NSApp.activate(ignoringOtherApps: true)
+        NSApp.activate()
         alert.runModal()
     }
 }

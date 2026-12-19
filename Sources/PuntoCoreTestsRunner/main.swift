@@ -563,37 +563,33 @@ assertEqual(AppEnvironmentClassifier.terminalPromptTarget(from: "❯ cargo ghbdt
             AppEnvironmentClassifier.TerminalPromptTarget(word: "ghbdtn", backspaceCount: 6),
             "Terminal target carries exact Character backspace count")
 
+let terminalWithHistory = "history ghbdtn\n❯ echo ghbdtn"
+let caretAtEnd = terminalWithHistory.utf16.count
+assertEqual(AppEnvironmentClassifier.terminalEditableSuffix(in: terminalWithHistory,
+            selectionLocation: caretAtEnd, selectionLength: 0), .init(word: "ghbdtn", backspaceCount: 6),
+            "Terminal replacement requires the caret at the current prompt")
+assertEqual(AppEnvironmentClassifier.terminalEditableSuffix(in: terminalWithHistory,
+            selectionLocation: 8, selectionLength: 6), nil, "Terminal history selection is never replaced")
+assertEqual(AppEnvironmentClassifier.terminalEditableSuffix(in: terminalWithHistory,
+            selectionLocation: caretAtEnd - 2, selectionLength: 0), nil, "Terminal rejects caret inside the command")
+for suffix in [" ", "\n", "\u{0301}", "😀"] {
+    let value = terminalWithHistory + suffix
+    assertEqual(AppEnvironmentClassifier.terminalEditableSuffix(in: value,
+                selectionLocation: value.utf16.count, selectionLength: 0), nil,
+                "Terminal rejects a suffix with ambiguous Backspace behavior")
+}
+
 print("\n--- Test 19: Firefox routing & outcome invariants ---")
 // 1. Firefox must NOT use AXSelectedTextRange
 assertEqual(AppEnvironmentClassifier.appKind(bundleIdentifier: "com.openai.codex"), .codeEditor,
             "Codex app must use code-editor routing")
-assertEqual(AppEnvironmentClassifier.allowsFocusedPasteVerification(
-    bundleIdentifier: "com.openai.codex",
-    isConfirmedEditorSurface: true,
-    isCopiedBrowserSelection: false), true, "Codex editor paste uses focused-element verification")
 assertEqual(AppEnvironmentClassifier.supportsAXSelectedTextRange(bundleIdentifier: "org.mozilla.firefox"), false, "Firefox does NOT support AXSelectedTextRange")
 assertEqual(AppEnvironmentClassifier.supportsAXSelectedTextRange(bundleIdentifier: "com.google.Chrome"), true, "Chrome supports AXSelectedTextRange")
 assertEqual(AppEnvironmentClassifier.isChromium(bundleIdentifier: "com.google.Chrome"), true, "Chrome uses Chromium keyboard fallback")
 assertEqual(AppEnvironmentClassifier.isChromium(bundleIdentifier: "com.brave.Browser"), true, "Brave uses Chromium keyboard fallback")
 assertEqual(AppEnvironmentClassifier.isChromium(bundleIdentifier: "org.mozilla.firefox"), false, "Firefox is not Chromium")
-assertEqual(AppEnvironmentClassifier.allowsFocusedPasteVerification(
-    bundleIdentifier: "com.google.antigravity-ide",
-    isConfirmedEditorSurface: true,
-    isCopiedBrowserSelection: false), true, "Antigravity Monaco paste uses focused-element verification")
-assertEqual(AppEnvironmentClassifier.allowsFocusedPasteVerification(
-    bundleIdentifier: "com.google.Chrome",
-    isConfirmedEditorSurface: false,
-    isCopiedBrowserSelection: true), true, "Chromium copied selection uses focused-element verification")
-assertEqual(AppEnvironmentClassifier.allowsFocusedPasteVerification(
-    bundleIdentifier: "com.apple.Safari",
-    isConfirmedEditorSurface: false,
-    isCopiedBrowserSelection: true), false, "Unlisted browser does not use the Chromium exception")
 assertEqual(AppEnvironmentClassifier.isMail(bundleIdentifier: "com.apple.mail"), true, "Mail bundle recognized")
 assertEqual(AppEnvironmentClassifier.isMail(bundleIdentifier: "com.google.Chrome"), false, "Chrome is not Mail")
-assertEqual(AppEnvironmentClassifier.allowsFocusedPasteVerification(
-    bundleIdentifier: "com.apple.mail",
-    isConfirmedEditorSurface: false,
-    isCopiedBrowserSelection: false), true, "Mail allows focused-paste verification")
 
 // 2. Strategy for Firefox editable fields must start with Cmd+C
 let ffKind = AppEnvironmentClassifier.appKind(bundleIdentifier: "org.mozilla.firefox")
@@ -616,5 +612,6 @@ assertEqual(deliveredUnconfirmed != verifiedOutcome, true, "deliveredUnconfirmed
 runConversionChecks()
 runTerminalChecks()
 runInteractionChecks()
+runOptimizationChecks()
 
 print("\n🎉 ALL PUNTOCORE AUTONOMOUS TESTS PASSED!")

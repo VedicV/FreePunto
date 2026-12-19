@@ -13,14 +13,19 @@ final class SettingsStore {
         self.defaults = defaults
     }
 
-    // * -- Завантаження збережених налаштувань із UserDefaults --
+    // * -- Завантаження збережених налаштувань із UserDefaults із зворотною сумісністю --
     func load() -> PuntoSettings {
         guard let data = defaults.data(forKey: key),
-              let settings = try? decoder.decode(PuntoSettings.self, from: data) else {
+              var settings = try? decoder.decode(PuntoSettings.self, from: data) else {
             return .default
         }
-        // Перевіряємо версію схеми: якщо вона застаріла, повертаємо дефолтні налаштування
-        return settings.schemaVersion == PuntoSettings.default.schemaVersion ? settings : .default
+        // Міграція без втрати налаштувань: оновлюємо версію схеми та зберігаємо оновлений JSON
+        let currentSchema = PuntoSettings.default.schemaVersion
+        if settings.schemaVersion != currentSchema {
+            settings.schemaVersion = currentSchema
+            save(settings)
+        }
+        return settings
     }
 
     // * -- Збереження поточних налаштувань у UserDefaults --

@@ -9,7 +9,10 @@ permissions:
 
 jobs:
   macos:
-    runs-on: macos-14
+    strategy:
+      matrix:
+        runner: [macos-15, xcode-27]
+    runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
       - name: Show toolchain
@@ -18,3 +21,12 @@ jobs:
           swift --version
       - name: Build release
         run: swift build -c release
+      - name: Run core checks
+        run: |
+          swift test
+          BIN_DIR="$(swift build -c release --show-bin-path)"
+          "$BIN_DIR/PuntoCoreTestsRunner"
+      - name: Test zsh integration
+        run: |
+          BIN_DIR="$(swift build -c release --show-bin-path)"
+          python3 integrations/zsh/test_integration.py "$BIN_DIR/punto-transform"

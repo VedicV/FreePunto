@@ -2,13 +2,30 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-ROOT_DIR="$(cd "$SCRIPT_DIR/.." 2>/dev/null && pwd || echo "$SCRIPT_DIR")"
+ROOT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 APP_NAME="FreePunto"
 BUNDLE_ID="dev.freepunto.FreePunto"
 TARGET_DIR="/Applications"
 TARGET_APP="$TARGET_DIR/${APP_NAME}.app"
+SOURCE_APP=""
+RESET_PERMISSIONS="${RESET_TCC:-0}"
 
-SOURCE_APP="${1:-}"
+for argument in "$@"; do
+    case "$argument" in
+        --reset-tcc) RESET_PERMISSIONS=1 ;;
+        -*)
+            echo "Невідомий параметр: $argument" >&2
+            exit 1
+            ;;
+        *)
+            if [ -n "$SOURCE_APP" ]; then
+                echo "Вкажіть лише один шлях до ${APP_NAME}.app." >&2
+                exit 1
+            fi
+            SOURCE_APP="$argument"
+            ;;
+    esac
+done
 
 if [ -z "$SOURCE_APP" ]; then
     if [ -d "$SCRIPT_DIR/${APP_NAME}.app" ]; then
@@ -16,117 +33,130 @@ if [ -z "$SOURCE_APP" ]; then
     elif [ -d "$ROOT_DIR/dist/${APP_NAME}.app" ]; then
         SOURCE_APP="$ROOT_DIR/dist/${APP_NAME}.app"
     elif [ -f "$ROOT_DIR/scripts/build_app.sh" ]; then
-        echo "Збірка ${APP_NAME}.app не знайдена в dist/. Збираємо новий застосунок..."
         "$ROOT_DIR/scripts/build_app.sh"
         SOURCE_APP="$ROOT_DIR/dist/${APP_NAME}.app"
     fi
 fi
 
 if [ ! -d "$SOURCE_APP" ]; then
-    echo "Помилка: файл застосунку не знайдено за шляхом: $SOURCE_APP" >&2
+    echo "Не знайдено ${APP_NAME}.app: $SOURCE_APP" >&2
     exit 1
 fi
 
-SOURCE_REALPATH="$(cd "$SOURCE_APP" && pwd -P)"
-TARGET_DIR_REALPATH="$(cd "$TARGET_DIR" 2>/dev/null && pwd -P || echo "$TARGET_DIR")"
-if [ "$SOURCE_REALPATH" = "$TARGET_DIR_REALPATH/${APP_NAME}.app" ]; then
-    echo "Помилка: джерело і ціль збігаються ($SOURCE_APP). Встановлення не потрібне." >&2
+SOURCE_APP="$(cd "$SOURCE_APP" && pwd -P)"
+if [ "$SOURCE_APP" = "$(cd "$TARGET_DIR" && pwd -P)/${APP_NAME}.app" ]; then
+    echo "Джерело та призначення збігаються: $SOURCE_APP" >&2
     exit 1
 fi
 
-echo "========================================================"
-echo "    Встановлення / Оновлення ${APP_NAME}"
-echo "========================================================"
-echo "Джерело: $SOURCE_APP"
-echo "Ціль:    $TARGET_APP"
-echo ""
-
-# 1. Завершення працюючого застосунку
-echo "Крок 1/5: Завершуємо роботу попередньої версії..."
-osascript -e "tell application \"$APP_NAME\" to quit" 2>/dev/null || true
-pkill -x "$APP_NAME" 2>/dev/null || true
-
-# Чекаємо повного виходу процесу, щоб уникнути дедлоку WindowServer
-for _ in {1..25}; do
-    if ! pgrep -x "$APP_NAME" >/dev/null 2>&1; then
-        break
+verify_app() {
+    local app="$1"
+    local info="$app/Contents/Info.plist"
+    local identifier executable
+    identifier="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$info")" || return 1
+    executable="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$info")" || return 1
+    if [ "$identifier" != "$BUNDLE_ID" ] || [ "$executable" != "$APP_NAME" ] ||
+       [ ! -x "$app/Contents/MacOS/$APP_NAME" ]; then
+        echo "Некоректний бандл ${APP_NAME}: $app" >&2
+        return 1
     fi
-    sleep 0.2
-done
+    codesign --verify --deep --strict "$app"
+}
 
-if pgrep -x "$APP_NAME" >/dev/null 2>&1; then
-    echo "   Примусово зупиняємо процес $APP_NAME..."
-    pkill -9 -x "$APP_NAME" 2>/dev/null || true
-    sleep 0.5
+USE_SUDO=0
+if [ ! -w "$TARGET_DIR" ] || ([ -e "$TARGET_APP" ] && [ ! -w "$TARGET_APP" ]); then
+    USE_SUDO=1
 fi
 
-if pgrep -x "$APP_NAME" >/dev/null 2>&1; then
-    echo "Помилка: не вдалося зупинити старий процес $APP_NAME. Зупиніть його вручну і повторіть." >&2
+install_command() {
+    if [ "$USE_SUDO" = "1" ]; then
+        sudo "$@"
+    else
+        "$@"
+    fi
+}
+
+echo "Перевіряємо нову збірку $APP_NAME..."
+verify_app "$SOURCE_APP"
+LOCK_DIR="$TARGET_DIR/.${APP_NAME}.install"
+if ! install_command mkdir "$LOCK_DIR"; then
+    echo "Не вдалося зарезервувати місце для оновлення: $LOCK_DIR" >&2
     exit 1
 fi
-echo "   Попередню версію зупинено."
 
-# 2. Очищення TCC-дозволів (тільки якщо вказано явно)
-if [ "${RESET_TCC:-0}" = "1" ] || [ "${1:-}" = "--reset-tcc" ] || [ "${2:-}" = "--reset-tcc" ]; then
-    echo "Крок 2/5: Скидаємо старі дозволи TCC (Accessibility, ListenEvent)..."
-    tccutil reset Accessibility "$BUNDLE_ID" 2>/dev/null || true
-    tccutil reset ListenEvent "$BUNDLE_ID" 2>/dev/null || true
-    tccutil reset PostEvent "$BUNDLE_ID" 2>/dev/null || true
-else
-    echo "Крок 2/5: Зберігаємо існуючі системні дозволи TCC (для скидання запустіть з RESET_TCC=1)..."
+STAGED_APP="$LOCK_DIR/new.app"
+BACKUP_APP="$LOCK_DIR/previous.app"
+startup_complete=0
+replacement_started=0
+
+finish_install() {
+    local status=$?
+    trap - EXIT
+    if [ "$startup_complete" = "0" ] && [ "$replacement_started" = "1" ]; then
+        if [ ! -e "$STAGED_APP" ] && [ -e "$TARGET_APP" ]; then
+            if ! install_command mv -h "$TARGET_APP" "$STAGED_APP"; then
+                echo "Не вдалося прибрати нову збірку. Файли оновлення: $LOCK_DIR" >&2
+                exit 1
+            fi
+        fi
+        if [ -e "$BACKUP_APP" ] || [ -L "$BACKUP_APP" ]; then
+            if [ -e "$TARGET_APP" ] || [ -L "$TARGET_APP" ] ||
+               ! install_command mv -h "$BACKUP_APP" "$TARGET_APP"; then
+                echo "Автоматичне відновлення не вдалося. Попередня версія: $BACKUP_APP" >&2
+                exit 1
+            fi
+            echo "Попередню версію відновлено." >&2
+        fi
+    fi
+    install_command rm -rf "$LOCK_DIR" || echo "Не вдалося прибрати тимчасові файли: $LOCK_DIR" >&2
+    exit "$status"
+}
+trap finish_install EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM HUP
+
+install_command ditto "$SOURCE_APP" "$STAGED_APP"
+verify_app "$STAGED_APP"
+
+PUNTO_USER_ID="$(id -u)"
+if pgrep -u "$PUNTO_USER_ID" -x "$APP_NAME" >/dev/null; then
+    echo "Зупиняємо попередню версію..."
+    pkill -TERM -u "$PUNTO_USER_ID" -x "$APP_NAME" || true
+    for _ in {1..25}; do
+        if ! pgrep -u "$PUNTO_USER_ID" -x "$APP_NAME" >/dev/null; then
+            break
+        fi
+        sleep 0.2
+    done
+    if pgrep -u "$PUNTO_USER_ID" -x "$APP_NAME" >/dev/null; then
+        echo "Не вдалося зупинити $APP_NAME. Закрийте застосунок і повторіть оновлення." >&2
+        exit 1
+    fi
 fi
 
-# 3. Атомарне встановлення нового бандла
-echo "Крок 3/5: Встановлюємо новий $APP_NAME у $TARGET_DIR..."
-SUDO=""
-if [ ! -w "$TARGET_DIR" ] || ([ -e "$TARGET_APP" ] && [ ! -w "$TARGET_APP" ]); then
-    echo "   Увага: для запису в $TARGET_DIR потрібні права суперкористувача (sudo)."
-    SUDO="sudo"
+replacement_started=1
+if [ -e "$TARGET_APP" ] || [ -L "$TARGET_APP" ]; then
+    install_command mv -h "$TARGET_APP" "$BACKUP_APP"
+fi
+install_command mv -h "$STAGED_APP" "$TARGET_APP"
+verify_app "$TARGET_APP"
+
+if [ "$RESET_PERMISSIONS" = "1" ]; then
+    for permission in Accessibility ListenEvent PostEvent; do
+        if ! tccutil reset "$permission" "$BUNDLE_ID"; then
+            echo "Не вдалося скинути $permission." >&2
+        fi
+    done
 fi
 
-TMP_APP="${TARGET_DIR}/.${APP_NAME}.tmp.$$"
-$SUDO rm -rf "$TMP_APP"
-$SUDO cp -R "$SOURCE_APP" "$TMP_APP"
-
-# Зняття карантину
-$SUDO xattr -dr com.apple.quarantine "$TMP_APP" 2>/dev/null || true
-
-# Атомарна заміна цілі
-$SUDO rm -rf "$TARGET_APP"
-$SUDO mv "$TMP_APP" "$TARGET_APP"
-echo "   Атомарне копіювання успішно завершено."
-
-# Перевірка наявності дубліката у ~/Applications
-USER_APP="$HOME/Applications/${APP_NAME}.app"
-if [ -d "$USER_APP" ] && [ "$TARGET_APP" != "$USER_APP" ]; then
-    echo "   Попередження: виявлено копію у $USER_APP. Рекомендується видалити її, щоб уникнути конфліктів системних дозволів."
-fi
-
-# 4. Перевірка цілісності бандла
-echo "Крок 4/5: Перевіряємо цілісність встановленого застосунку..."
-if [ -f "$TARGET_APP/Contents/Info.plist" ]; then
-    INSTALLED_VER="$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$TARGET_APP/Contents/Info.plist" 2>/dev/null || echo "unknown")"
-    INSTALLED_BUILD="$(/usr/libexec/PlistBuddy -c "Print :CFBundleVersion" "$TARGET_APP/Contents/Info.plist" 2>/dev/null || echo "unknown")"
-    echo "   Встановлено FreePunto версії $INSTALLED_VER (збірка $INSTALLED_BUILD)"
-fi
-if codesign --verify --deep --strict "$TARGET_APP" 2>/dev/null; then
-    echo "   Підпис коду валідний."
-fi
-
-# 5. Запуск та відкриття налаштувань
-echo "Крок 5/5: Запускаємо нову версію та відкриваємо налаштування Доступності..."
 open "$TARGET_APP"
-sleep 0.5
-open "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"
+startup_complete=1
 
-echo ""
-echo "========================================================"
-echo " Встановлення успішно завершено!"
-echo " У Системних параметрах (Доступність) увімкніть FreePunto."
-echo " Якщо гарячі клавіші не реагують, перевірте також розділ"
-echo " 'Моніторинг вводу' (Input Monitoring)."
-echo "========================================================"
-echo ""
+INSTALLED_VER="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$TARGET_APP/Contents/Info.plist" 2>/dev/null || true)"
+echo "Встановлено $APP_NAME ${INSTALLED_VER:-} у $TARGET_APP."
+if [ -d "$HOME/Applications/${APP_NAME}.app" ]; then
+    echo "У $HOME/Applications також є копія $APP_NAME."
+fi
 if [ -t 0 ]; then
     read -n 1 -s -r -p "Натисніть будь-яку клавішу для закриття..." || true
     echo ""

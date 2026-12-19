@@ -32,6 +32,46 @@ public enum PuntoLanguage: String, CaseIterable, Codable, Sendable, Equatable {
         case .ukrainian: "uk"
         }
     }
+
+    // * -- Єдиний пріоритетний список ID розкладок macOS --
+    public var preferredInputSourceIDs: [String] {
+        switch self {
+        case .english:
+            return ["com.apple.keylayout.ABC", "com.apple.keylayout.US"]
+        case .russian:
+            return [
+                "com.apple.keylayout.RussianWin",
+                "com.apple.keylayout.Russian-PC",
+                "com.apple.keylayout.Russian",
+                "com.apple.keylayout.Russian-Typographic",
+            ]
+        case .ukrainian:
+            return [
+                "com.apple.keylayout.Ukrainian-PC",
+                "com.apple.keylayout.Ukrainian",
+                "com.apple.keylayout.Ukrainian-Legacy",
+            ]
+        }
+    }
+
+    // * -- Підказки в назвах/ідентифікаторах розкладок --
+    public var inputSourceNameHints: [String] {
+        switch self {
+        case .english:
+            return ["abc", "english", "u.s."]
+        case .russian:
+            return ["russian", "ru-"]
+        case .ukrainian:
+            return ["ukrainian", "uk-"]
+        }
+    }
+
+    // * -- Повертає 0-based індекс пріоритету без урахування регістру --
+    public func inputSourceIDPriority(_ identifier: String) -> Int? {
+        preferredInputSourceIDs.firstIndex {
+            $0.caseInsensitiveCompare(identifier) == .orderedSame
+        }
+    }
 }
 
 // * -- Режими перемикання розкладки клавіатури --
@@ -173,16 +213,42 @@ public struct HotKey: Codable, Sendable, Equatable {
         }
     }
 
+    // * -- Чи є код клавіші функціональною клавішею F1–F12 --
+    public static func isFunctionKey(_ keyCode: Int) -> Bool {
+        (keyCode >= 120 && keyCode <= 122) || (keyCode >= 96 && keyCode <= 101)
+            || (keyCode >= 109 && keyCode <= 111) || keyCode == 103 || keyCode == 118
+    }
+
     // Мапа кодів клавіш для їхнього текстового відображення
     private static func keyName(for keyCode: Int) -> String {
-        let names = [
+        let names: [Int: String] = [
+            // Літери
             0: "A", 1: "S", 2: "D", 3: "F", 4: "H", 5: "G", 6: "Z", 7: "X",
             8: "C", 9: "V", 11: "B", 12: "Q", 13: "W", 14: "E", 15: "R",
-            16: "Y", 17: "T", 31: "O", 35: "P", 37: "L", 40: "K", 45: "N",
-            46: "M", 49: "Space", 123: "Left", 124: "Right", 125: "Down", 126: "Up"
+            16: "Y", 17: "T", 31: "O", 32: "U", 34: "I", 35: "P", 37: "L",
+            38: "J", 40: "K", 45: "N", 46: "M",
+            // Цифри
+            18: "1", 19: "2", 20: "3", 21: "4", 23: "5",
+            22: "6", 26: "7", 28: "8", 25: "9", 29: "0",
+            // Пунктуація та навігація
+            24: "=", 27: "-", 30: "]", 33: "[", 36: "Return", 39: "'",
+            41: ";", 42: "\\", 43: ",", 44: "/", 47: ".", 48: "Tab",
+            49: "Space", 50: "`", 51: "Delete", 53: "Esc",
+            115: "Home", 116: "PageUp", 117: "FwdDelete", 119: "End", 121: "PageDown",
+            123: "Left", 124: "Right", 125: "Down", 126: "Up",
+            // Функціональні клавіші F1–F12
+            122: "F1", 120: "F2", 99: "F3", 118: "F4", 96: "F5", 97: "F6",
+            98: "F7", 100: "F8", 101: "F9", 109: "F10", 103: "F11", 111: "F12",
         ]
         return names[keyCode] ?? "Key \(keyCode)"
     }
+}
+
+// * -- Сторона одиночного Control --
+public enum SingleControlSide: String, CaseIterable, Codable, Sendable, Equatable {
+    case any
+    case left
+    case right
 }
 
 // * -- Усі налаштування застосунку Punto --
@@ -191,6 +257,7 @@ public struct PuntoSettings: Codable, Sendable, Equatable {
     public var isEnabled: Bool                      // Прапорець активності Punto (увімкнено/вимкнено)
     public var launchAtLogin: Bool                  // Чи запускати застосунок автоматично при старті системи
     public var mainHotKey: HotKey                   // Гаряча клавіша для зміни розкладки останнього слова/виділення
+    public var singleControlSide: SingleControlSide // Яка клавіша Control запускає основну дію
     public var caseHotKey: HotKey                   // Гаряча клавіша для зміни регістру літер
     public var transliterationHotKey: HotKey         // Гаряча клавіша для транслітерації
     public var pauseHotKey: HotKey                  // Гаряча клавіша для паузи/увімкнення роботи Punto
@@ -206,6 +273,7 @@ public struct PuntoSettings: Codable, Sendable, Equatable {
         isEnabled: Bool = true,
         launchAtLogin: Bool = false,
         mainHotKey: HotKey = .singleControl,
+        singleControlSide: SingleControlSide = .any,
         caseHotKey: HotKey = .combination(keyCode: 8, modifiers: [.control, .option]),
         transliterationHotKey: HotKey = .combination(keyCode: 17, modifiers: [.control, .option]),
         pauseHotKey: HotKey = .combination(keyCode: 35, modifiers: [.control, .option]),
@@ -219,6 +287,7 @@ public struct PuntoSettings: Codable, Sendable, Equatable {
         self.isEnabled = isEnabled
         self.launchAtLogin = launchAtLogin
         self.mainHotKey = mainHotKey
+        self.singleControlSide = singleControlSide
         self.caseHotKey = caseHotKey
         self.transliterationHotKey = transliterationHotKey
         self.pauseHotKey = pauseHotKey
@@ -227,6 +296,25 @@ public struct PuntoSettings: Codable, Sendable, Equatable {
         self.transliterationTargetLanguage = transliterationTargetLanguage
         self.caseMode = caseMode
         self.interfaceLanguage = interfaceLanguage
+    }
+
+    // * -- Зворотно сумісне декодування (старі збережені JSON не скидають налаштування) --
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let defaults = PuntoSettings.default
+        self.schemaVersion = try container.decodeIfPresent(Int.self, forKey: .schemaVersion) ?? defaults.schemaVersion
+        self.isEnabled = try container.decodeIfPresent(Bool.self, forKey: .isEnabled) ?? defaults.isEnabled
+        self.launchAtLogin = try container.decodeIfPresent(Bool.self, forKey: .launchAtLogin) ?? defaults.launchAtLogin
+        self.mainHotKey = try container.decodeIfPresent(HotKey.self, forKey: .mainHotKey) ?? defaults.mainHotKey
+        self.singleControlSide = try container.decodeIfPresent(SingleControlSide.self, forKey: .singleControlSide) ?? defaults.singleControlSide
+        self.caseHotKey = try container.decodeIfPresent(HotKey.self, forKey: .caseHotKey) ?? defaults.caseHotKey
+        self.transliterationHotKey = try container.decodeIfPresent(HotKey.self, forKey: .transliterationHotKey) ?? defaults.transliterationHotKey
+        self.pauseHotKey = try container.decodeIfPresent(HotKey.self, forKey: .pauseHotKey) ?? defaults.pauseHotKey
+        self.switchingMode = try container.decodeIfPresent(SwitchingMode.self, forKey: .switchingMode) ?? defaults.switchingMode
+        self.fixedTargetLanguage = try container.decodeIfPresent(PuntoLanguage.self, forKey: .fixedTargetLanguage) ?? defaults.fixedTargetLanguage
+        self.transliterationTargetLanguage = try container.decodeIfPresent(PuntoLanguage.self, forKey: .transliterationTargetLanguage) ?? defaults.transliterationTargetLanguage
+        self.caseMode = try container.decodeIfPresent(CaseMode.self, forKey: .caseMode) ?? defaults.caseMode
+        self.interfaceLanguage = try container.decodeIfPresent(InterfaceLanguage.self, forKey: .interfaceLanguage) ?? defaults.interfaceLanguage
     }
 
     // * -- Налаштування за замовчуванням --

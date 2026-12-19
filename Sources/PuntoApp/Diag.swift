@@ -7,6 +7,7 @@ final class DiagnosticsLog: @unchecked Sendable {
 
     private let logger = Logger(subsystem: "com.freepunto.FreePunto", category: "Diagnostics")
     private let fileLock = NSLock()
+    private let dateFormatter = ISO8601DateFormatter()
     private let customLogFile: URL? = {
         if let path = ProcessInfo.processInfo.environment["FREEPUNTO_LOG_FILE"], !path.isEmpty {
             return URL(fileURLWithPath: path)
@@ -30,7 +31,7 @@ final class DiagnosticsLog: @unchecked Sendable {
         if let fileURL = customLogFile {
             fileLock.lock()
             defer { fileLock.unlock() }
-            let timestamp = ISO8601DateFormatter().string(from: Date())
+            let timestamp = dateFormatter.string(from: Date())
             let formatted = "\(timestamp) \(message)\n"
             if let data = formatted.data(using: .utf8) {
                 if !FileManager.default.fileExists(atPath: fileURL.path) {

@@ -321,4 +321,57 @@ final class PuntoCoreTests: XCTestCase {
 
         XCTAssertEqual(engine.nextLayoutLanguageHint(settings: settings, enabledLanguages: enabled), .ukrainian)
     }
+
+    func testHotKeyNamesAndFunctionKeyDetection() {
+        XCTAssertEqual(HotKey.combination(keyCode: 32, modifiers: [.command]).displayTitle, "Command+U")
+        XCTAssertEqual(HotKey.combination(keyCode: 34, modifiers: [.command]).displayTitle, "Command+I")
+        XCTAssertEqual(HotKey.combination(keyCode: 38, modifiers: [.command]).displayTitle, "Command+J")
+        XCTAssertEqual(HotKey.combination(keyCode: 18, modifiers: [.option]).displayTitle, "Option+1")
+        XCTAssertEqual(HotKey.combination(keyCode: 29, modifiers: [.option]).displayTitle, "Option+0")
+        XCTAssertEqual(HotKey.combination(keyCode: 122, modifiers: []).displayTitle, "F1")
+        XCTAssertEqual(HotKey.combination(keyCode: 111, modifiers: []).displayTitle, "F12")
+        XCTAssertEqual(HotKey.combination(keyCode: 48, modifiers: [.control]).displayTitle, "Control+Tab")
+        XCTAssertEqual(HotKey.combination(keyCode: 36, modifiers: [.command]).displayTitle, "Command+Return")
+        XCTAssertEqual(HotKey.combination(keyCode: 53, modifiers: []).displayTitle, "Esc")
+        XCTAssertTrue(HotKey.isFunctionKey(122))
+        XCTAssertTrue(HotKey.isFunctionKey(111))
+        XCTAssertFalse(HotKey.isFunctionKey(0))
+    }
+
+    func testLegacyPuntoSettingsDecodingDefaultsSingleControlSide() throws {
+        let json = """
+        {
+          "schemaVersion": 1,
+          "isEnabled": false,
+          "launchAtLogin": true,
+          "switchingMode": "fixedTarget",
+          "fixedTargetLanguage": "ua"
+        }
+        """.data(using: .utf8)!
+        let decoded = try JSONDecoder().decode(PuntoSettings.self, from: json)
+        XCTAssertFalse(decoded.isEnabled)
+        XCTAssertTrue(decoded.launchAtLogin)
+        XCTAssertEqual(decoded.switchingMode, .fixedTarget)
+        XCTAssertEqual(decoded.fixedTargetLanguage, .ukrainian)
+        XCTAssertEqual(decoded.singleControlSide, .any)
+    }
+
+    func testInputSourceIDPriorityOrdering() {
+        XCTAssertEqual(PuntoLanguage.english.inputSourceIDPriority("com.apple.keylayout.abc"), 0)
+        XCTAssertEqual(PuntoLanguage.russian.inputSourceIDPriority("com.apple.keylayout.RussianWin"), 0)
+        XCTAssertEqual(PuntoLanguage.ukrainian.inputSourceIDPriority("com.apple.keylayout.Ukrainian-PC"), 0)
+        XCTAssertNil(PuntoLanguage.ukrainian.inputSourceIDPriority("com.apple.keylayout.ABC"))
+    }
+
+    func testTransliteratorMixedCaseDigraphsAndLongInput() {
+        XCTAssertEqual(Transliterator.transliterate("Shch", targetLanguage: .russian).replacementText, "Щ")
+        XCTAssertEqual(Transliterator.transliterate("SHCH", targetLanguage: .russian).replacementText, "Щ")
+        XCTAssertEqual(Transliterator.transliterate("shch", targetLanguage: .russian).replacementText, "щ")
+        XCTAssertEqual(Transliterator.transliterate("Yo", targetLanguage: .russian).replacementText, "Ё")
+        XCTAssertEqual(Transliterator.transliterate("Yi", targetLanguage: .ukrainian).replacementText, "Ї")
+        XCTAssertEqual(Transliterator.transliterate("Ye", targetLanguage: .ukrainian).replacementText, "Є")
+        let longInput = String(repeating: "Shchastya, Privet, Yo, Yi, Ye! ", count: 65)
+        let expected = String(repeating: "Щастя, Прівет, Йо, Ї, Є! ", count: 65)
+        XCTAssertEqual(Transliterator.transliterate(longInput, targetLanguage: .ukrainian).replacementText, expected)
+    }
 }

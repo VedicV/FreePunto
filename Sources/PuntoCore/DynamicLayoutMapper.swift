@@ -58,13 +58,16 @@ public final class DynamicLayoutMapper: @unchecked Sendable {
         self.translationTables = tables
     }
 
+    // * -- Отримання таблиці заміни для пари мов за одне захоплення lock --
+    public func translationTable(from source: PuntoLanguage, to target: PuntoLanguage) -> [Character: Character]? {
+        lock.lock()
+        defer { lock.unlock() }
+        return translationTables[source]?[target]
+    }
+
     // * -- Отримання заміни для одного символу --
     public func translateCharacter(_ character: Character, from source: PuntoLanguage, to target: PuntoLanguage) -> Character? {
-        lock.lock()
-        let charMap = translationTables[source]?[target]
-        lock.unlock()
-
-        return charMap?[character]
+        translationTable(from: source, to: target)?[character]
     }
 
     // * -- Пошук активних TIS-розкладок для мов --
@@ -111,27 +114,28 @@ public final class DynamicLayoutMapper: @unchecked Sendable {
     }
 
     private func findBestSource(for lang: PuntoLanguage, in candidates: [(source: TISInputSource, id: String, langCodes: [String])]) -> TISInputSource? {
-        // 1. Точний збіг ID розкладки (найкращі типові розкладки на Mac)
-        let preferredIds: [String]
-        switch lang {
-        case .english:
-            preferredIds = ["com.apple.keylayout.ABC", "com.apple.keylayout.US"]
-        case .ukrainian:
-            // Пріоритет: Ukrainian-PC (популярна на Mac), потім Ukrainian standard
-            preferredIds = ["com.apple.keylayout.Ukrainian-PC", "com.apple.keylayout.Ukrainian", "com.apple.keylayout.Ukrainian-Legacy"]
-        case .russian:
-            preferredIds = ["com.apple.keylayout.RussianWin", "com.apple.keylayout.Russian", "com.apple.keylayout.Russian-Typographic"]
+        // 1. Точний збіг ID розкладки без урахування регістру (єдиний пріоритет із PuntoLanguage)
+        let prioritizedMatches = candidates.compactMap { candidate -> (source: TISInputSource, priority: Int)? in
+            guard let priority = lang.inputSourceIDPriority(candidate.id) else { return nil }
+            return (candidate.source, priority)
+        }
+        if let best = prioritizedMatches.min(by: { $0.priority < $1.priority }) {
+            return best.source
         }
 
-        for pref in preferredIds {
-            if let match = candidates.first(where: { $0.id == pref }) {
-                return match.source
-            }
+        // 2. Збіг за підказками в ID розкладки (узгоджено з InputSourceController)
+        if let match = candidates.first(where: { candidate in
+            let lowered = candidate.id.lowercased()
+            return lang.inputSourceNameHints.contains(where: { lowered.contains($0) })
+        }) {
+            return match.source
         }
 
-        // 2. Збіг за мовним кодом
+        // 3. Збіг за мовним кодом
         let langCode = lang.inputSourceLanguageCode
-        if let match = candidates.first(where: { $0.langCodes.contains(langCode) }) {
+        if let match = candidates.first(where: { candidate in
+            candidate.langCodes.contains { $0 == langCode || $0.hasPrefix(langCode + "-") }
+        }) {
             return match.source
         }
 

@@ -172,38 +172,51 @@ extension AppEnvironmentClassifierTests {
         XCTAssertFalse(AppEnvironmentClassifier.isChromium(bundleIdentifier: "org.mozilla.firefox"))
     }
 
-    func testFocusedPasteVerificationIsScopedToMonacoAndChromiumCopy() {
-        XCTAssertTrue(AppEnvironmentClassifier.allowsFocusedPasteVerification(
-            bundleIdentifier: "com.google.antigravity-ide",
-            isConfirmedEditorSurface: true,
-            isCopiedBrowserSelection: false))
-        XCTAssertTrue(AppEnvironmentClassifier.allowsFocusedPasteVerification(
-            bundleIdentifier: "com.openai.codex",
-            isConfirmedEditorSurface: true,
-            isCopiedBrowserSelection: false))
-        XCTAssertTrue(AppEnvironmentClassifier.allowsFocusedPasteVerification(
-            bundleIdentifier: "com.google.Chrome",
-            isConfirmedEditorSurface: false,
-            isCopiedBrowserSelection: true))
-        XCTAssertFalse(AppEnvironmentClassifier.allowsFocusedPasteVerification(
-            bundleIdentifier: "com.google.Chrome",
-            isConfirmedEditorSurface: false,
-            isCopiedBrowserSelection: false))
-        XCTAssertFalse(AppEnvironmentClassifier.allowsFocusedPasteVerification(
-            bundleIdentifier: "com.apple.Safari",
-            isConfirmedEditorSurface: false,
-            isCopiedBrowserSelection: true))
+    func testMailRouting() {
         XCTAssertTrue(AppEnvironmentClassifier.isMail(bundleIdentifier: "com.apple.mail"))
         XCTAssertFalse(AppEnvironmentClassifier.isMail(bundleIdentifier: "com.apple.Safari"))
-        XCTAssertTrue(AppEnvironmentClassifier.allowsFocusedPasteVerification(
-            bundleIdentifier: "com.apple.mail",
-            isConfirmedEditorSurface: false,
-            isCopiedBrowserSelection: false))
+    }
+
+    func testTerminalReplacementRequiresAnUnselectedCaretAtTheEndOfThePrompt() {
+        let value = "history ghbdtn\n❯ echo ghbdtn"
+        XCTAssertEqual(AppEnvironmentClassifier.terminalEditableSuffix(
+            in: value, selectionLocation: value.utf16.count, selectionLength: 0
+        ), .init(word: "ghbdtn", backspaceCount: 6))
+        XCTAssertNil(AppEnvironmentClassifier.terminalEditableSuffix(in: value, selectionLocation: 8, selectionLength: 6))
+        XCTAssertNil(AppEnvironmentClassifier.terminalEditableSuffix(
+            in: value, selectionLocation: value.utf16.count - 1, selectionLength: 0
+        ))
+        for suffix in [" ", "\n", "\u{0301}", "😀"] {
+            let ambiguous = value + suffix
+            XCTAssertNil(AppEnvironmentClassifier.terminalEditableSuffix(
+                in: ambiguous, selectionLocation: ambiguous.utf16.count, selectionLength: 0
+            ))
+        }
     }
 
     func testTerminalPromptTargetCarriesBackspaceCount() {
         XCTAssertEqual(AppEnvironmentClassifier.terminalPromptTarget(from: "user@mac:~$ ghbdtn"),
                        .init(word: "ghbdtn", backspaceCount: 6))
         XCTAssertNil(AppEnvironmentClassifier.terminalPromptTarget(from: "build output"))
+    }
+
+    func testModernBrowsersAndElectronAccessibility() {
+        XCTAssertTrue(AppEnvironmentClassifier.isChromium(bundleIdentifier: "company.thebrowser.Browser"))
+        XCTAssertTrue(AppEnvironmentClassifier.isChromium(bundleIdentifier: "company.thebrowser.dia"))
+        XCTAssertTrue(AppEnvironmentClassifier.isChromium(bundleIdentifier: "ai.perplexity.comet"))
+        XCTAssertTrue(AppEnvironmentClassifier.isChromium(bundleIdentifier: "com.openai.atlas"))
+        XCTAssertTrue(AppEnvironmentClassifier.isFirefox(bundleIdentifier: "app.zen-browser.zen"))
+        XCTAssertFalse(AppEnvironmentClassifier.supportsAXSelectedTextRange(bundleIdentifier: "app.zen-browser.zen"))
+        XCTAssertTrue(AppEnvironmentClassifier.isVSCodeFamily(bundleIdentifier: "com.exafunction.windsurf"))
+        XCTAssertTrue(AppEnvironmentClassifier.isBrowser(bundleIdentifier: "com.kagi.kagimacOS"))
+
+        for bundle in ["com.google.Chrome", "company.thebrowser.Browser", "com.microsoft.VSCode",
+                       "com.anthropic.claudefordesktop", "com.tinyspeck.slackmacgap",
+                       "com.hnc.Discord", "notion.id", "md.obsidian"] {
+            XCTAssertTrue(AppEnvironmentClassifier.needsManualAccessibility(bundleIdentifier: bundle))
+        }
+        for bundle in ["com.apple.Safari", "com.apple.mail", "com.apple.Terminal", "org.mozilla.firefox"] {
+            XCTAssertFalse(AppEnvironmentClassifier.needsManualAccessibility(bundleIdentifier: bundle))
+        }
     }
 }

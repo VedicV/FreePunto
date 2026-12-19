@@ -78,58 +78,82 @@ public enum Transliterator {
         }.joined()
     }
 
-    // Латиницю читаємо найдовшим збігом, щоб `shch` не розпалося на `sh` + `ch`.
+    private static let ukrainianSpecificScalars: Set<UnicodeScalar> = Set("іїєґІЇЄҐ".unicodeScalars)
+    private static let russianSpecificScalars: Set<UnicodeScalar> = Set("ёъыэЁЪЫЭ".unicodeScalars)
+
+    // Латиницю читаємо найдовшим збігом за O(N) без алокації хвоста на кожній ітерації.
     private static func latinToCyrillic(_ text: String, targetLanguage: PuntoLanguage) -> String {
         let table = targetLanguage == .ukrainian ? latinToUkrainian : latinToRussian
         var result = ""
+        result.reserveCapacity(text.count)
         var index = text.startIndex
 
         while index < text.endIndex {
-            let remaining = String(text[index...])
-            let lowerRemaining = remaining.lowercased()
-            var matched: (latin: String, cyrillic: String)?
+            var matchedReplacement: String?
+            var matchedEnd: String.Index?
 
-            for pair in table where lowerRemaining.hasPrefix(pair.0) {
-                matched = pair
-                break
+            for pair in table {
+                if let endIndex = matchASCIIPrefix(text, at: index, prefix: pair.0) {
+                    matchedReplacement = pair.1
+                    matchedEnd = endIndex
+                    break
+                }
             }
 
-            guard let matched else {
-                result += String(text[index])
+            guard let matchedReplacement, let matchedEnd else {
+                result.append(text[index])
                 index = text.index(after: index)
                 continue
             }
 
-            let latinEnd = text.index(index, offsetBy: matched.latin.count)
-            let originalChunk = String(text[index..<latinEnd])
-            result += preserveCase(from: originalChunk, replacement: matched.cyrillic)
-            index = latinEnd
+            let originalChunk = String(text[index..<matchedEnd])
+            result += preserveCase(from: originalChunk, replacement: matchedReplacement)
+            index = matchedEnd
         }
 
         return result
+    }
+
+    // Порівняння ASCII-префікса без урахування регістру без створення проміжних рядків.
+    private static func matchASCIIPrefix(
+        _ text: String,
+        at start: String.Index,
+        prefix: String
+    ) -> String.Index? {
+        var textIndex = start
+        var prefixIndex = prefix.startIndex
+        let textUTF8 = text.utf8
+        let prefixUTF8 = prefix.utf8
+
+        while prefixIndex < prefixUTF8.endIndex {
+            guard textIndex < textUTF8.endIndex else { return nil }
+            let lhs = textUTF8[textIndex]
+            let loweredLHS = (lhs >= 65 && lhs <= 90) ? (lhs + 32) : lhs
+            if loweredLHS != prefixUTF8[prefixIndex] {
+                return nil
+            }
+            textIndex = textUTF8.index(after: textIndex)
+            prefixIndex = prefixUTF8.index(after: prefixIndex)
+        }
+
+        return String.Index(textIndex, within: text)
     }
 
     // Для змішаного тексту надаємо пріоритет літерам, характерним для конкретної мови.
     private static func detectCyrillicSourceLanguage(_ text: String, fallback: PuntoLanguage)
         -> PuntoLanguage
     {
-        if containsAny(text, from: "іїєґІЇЄҐ") {
+        if text.unicodeScalars.contains(where: { ukrainianSpecificScalars.contains($0) }) {
             return .ukrainian
         }
 
-        if containsAny(text, from: "ёъыэЁЪЫЭ") {
+        if text.unicodeScalars.contains(where: { russianSpecificScalars.contains($0) }) {
             return .russian
         }
 
         let normalizedFallback: PuntoLanguage = fallback == .ukrainian ? .ukrainian : .russian
         let detected = LanguageDetector.detect(text, fallback: normalizedFallback)
         return detected == .english ? normalizedFallback : detected
-    }
-
-    // Перевірка, чи містить текст хоча б один символ із заданого набору.
-    private static func containsAny(_ text: String, from characters: String) -> Bool {
-        let charset = Set(characters.unicodeScalars)
-        return text.unicodeScalars.contains(where: { charset.contains($0) })
     }
 
     // Регістр переноситься з початкового фрагмента на заміну, включно з багатолітерними сполученнями.

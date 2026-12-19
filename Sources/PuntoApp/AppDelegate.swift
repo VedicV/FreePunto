@@ -1,4 +1,5 @@
 import AppKit
+import Carbon
 import PuntoCore
 
 // * -- Головний контролер menu bar застосунку --
@@ -11,23 +12,77 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var settingsWindowController: SettingsWindowController?
     // * -- Послідовна черга для тяжкої частини команд (читання/заміна тексту) --
     private let commandQueue = DispatchQueue(label: "com.freepunto.command")
-    // * -- Захист від перекритих команд: якщо команда вже виконується, нову ігноруємо --
     private var isRunningCommand = false
+    private var pendingLayoutRepeat: UInt64?
     private var isProgrammaticLayoutChange = false
     private var layoutChangeGeneration: UInt64 = 0
     private var statusGeneration: UInt64 = 0
     private var interactionGeneration: UInt64 = 0
     private var permissionTimer: Timer?
+    private var permissionTimerFastMode: Bool?
+    private var isShowingCommandStatus = false
+    private var hasActiveContext = false
+    private var enabledManualAXPids: Set<pid_t> = []
+
+    private static let buildTimeFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "HH:mm"
+        return formatter
+    }()
 
     private func resetConversionContext() {
         interactionGeneration &+= 1
+        // Швидкий шлях при звичайному наборі тексту: не чіпаємо NSLock без активного контексту.
+        guard hasActiveContext || isRunningCommand || pendingLayoutRepeat != nil else { return }
+        hasActiveContext = false
+        pendingLayoutRepeat = nil
         textIO.cancelCurrentCommand()
         state.engine.resetContext()
+    }
+
+    private func reschedulePermissionTimer(trustedAndRunning: Bool) {
+        let wantsFast = !trustedAndRunning
+        if permissionTimerFastMode == wantsFast, permissionTimer != nil {
+            return
+        }
+        permissionTimerFastMode = wantsFast
+        permissionTimer?.invalidate()
+        let interval: TimeInterval = wantsFast ? 1.0 : 15.0
+        let tolerance: TimeInterval = wantsFast ? 0.2 : 3.0
+        let timer = Timer.scheduledTimer(withTimeInterval: interval, repeats: true) { [weak self] _ in
+            self?.checkAndStartHotKeysIfNeeded()
+        }
+        timer.tolerance = tolerance
+        permissionTimer = timer
+    }
+
+    private func ensureManualAccessibilityIfNeeded(for app: NSRunningApplication?) {
+        guard let app,
+              Diagnostics.accessibilityTrusted(prompt: false),
+              AppEnvironmentClassifier.needsManualAccessibility(bundleIdentifier: app.bundleIdentifier) else {
+            return
+        }
+        let pid = app.processIdentifier
+        guard !enabledManualAXPids.contains(pid) else { return }
+        enabledManualAXPids.insert(pid)
+        commandQueue.async {
+            let appElement = AXUIElementCreateApplication(pid)
+            AXHelper.configureTimeout(appElement)
+            AXUIElementSetAttributeValue(appElement, "AXManualAccessibility" as CFString, kCFBooleanTrue)
+            AXUIElementSetAttributeValue(appElement, "AXEnhancedUserInterface" as CFString, kCFBooleanTrue)
+        }
     }
 
     // * -- Запуск застосунку і підключення системних обробників --
     func applicationDidFinishLaunching(_ notification: Notification) {
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+
+        // Синхронізуємо стан автозапуску з реальним SMAppService до побудови меню.
+        let actualLaunchAtLogin = LaunchAtLoginController.isEnabled
+        if state.settings.launchAtLogin != actualLaunchAtLogin {
+            state.settings.launchAtLogin = actualLaunchAtLogin
+        }
+
         state.onSettingsChanged = { [weak self] in
             self?.refreshAfterSettingsChange()
         }
@@ -47,17 +102,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         checkAndStartHotKeysIfNeeded()
 
-        // Постійний моніторинг стану Доступності (Accessibility):
-        // Коли користувач вмикає тумблер у Системних параметрах, FreePunto
-        // підхоплює дозвіл та запускає глобальні гарячі клавіші без перезапуску!
-        permissionTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
-            self?.checkAndStartHotKeysIfNeeded()
-        }
-
         if !Diagnostics.accessibilityTrusted(prompt: true) {
             rawLog("accessibility NOT TRUSTED — очікуємо надання дозволу в Системних параметрах")
             Diagnostics.openAccessibilitySettings()
         }
+
+        // Прогріваємо AX для активного Chromium/Electron застосунку.
+        ensureManualAccessibilityIfNeeded(for: NSWorkspace.shared.frontmostApplication)
 
         // Спостереження за зміною активної системної розкладки в macOS
         NotificationCenter.default.addObserver(
@@ -66,12 +117,43 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             name: NSTextInputContext.keyboardSelectionDidChangeNotification,
             object: nil
         )
-
-        // Спостереження за перемиканням активного застосунку для скидання застарілого контексту перетворення
-        NSWorkspace.shared.notificationCenter.addObserver(
+        DistributedNotificationCenter.default().addObserver(
             self,
-            selector: #selector(activeApplicationDidChange),
+            selector: #selector(enabledKeyboardSourcesDidChange(_:)),
+            name: Notification.Name(kTISNotifyEnabledKeyboardInputSourcesChanged as String),
+            object: nil
+        )
+        DistributedNotificationCenter.default().addObserver(
+            self,
+            selector: #selector(screenDidLockOrSleep),
+            name: Notification.Name("com.apple.screenIsLocked"),
+            object: nil
+        )
+
+        // Спостереження за перемиканням активного застосунку, сном і завершенням процесів
+        let workspaceCenter = NSWorkspace.shared.notificationCenter
+        workspaceCenter.addObserver(
+            self,
+            selector: #selector(activeApplicationDidChange(_:)),
             name: NSWorkspace.didActivateApplicationNotification,
+            object: nil
+        )
+        workspaceCenter.addObserver(
+            self,
+            selector: #selector(applicationDidTerminate(_:)),
+            name: NSWorkspace.didTerminateApplicationNotification,
+            object: nil
+        )
+        workspaceCenter.addObserver(
+            self,
+            selector: #selector(screenDidLockOrSleep),
+            name: NSWorkspace.willSleepNotification,
+            object: nil
+        )
+        workspaceCenter.addObserver(
+            self,
+            selector: #selector(screenDidLockOrSleep),
+            name: NSWorkspace.screensDidSleepNotification,
             object: nil
         )
     }
@@ -79,6 +161,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     // * -- Зупинка глобальних обробників --
     func applicationWillTerminate(_ notification: Notification) {
         NotificationCenter.default.removeObserver(self)
+        DistributedNotificationCenter.default().removeObserver(self)
         NSWorkspace.shared.notificationCenter.removeObserver(self)
         permissionTimer?.invalidate()
         hotKeys?.stop()
@@ -86,15 +169,36 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     @objc private func keyboardLayoutDidChange() {
         rawLog("[AppDelegate] keyboardLayoutDidChange (programmatic=\(isProgrammaticLayoutChange))")
-        DynamicLayoutMapper.shared.refreshTables()
         if !isProgrammaticLayoutChange {
             resetConversionContext()
         }
-        rebuildMenu()
+        refreshStatusItem()
     }
 
-    @objc private func activeApplicationDidChange() {
+    @objc private func enabledKeyboardSourcesDidChange(_ notification: Notification) {
+        inputSources.invalidateActiveLanguages()
+        DynamicLayoutMapper.shared.refreshTables()
+        resetConversionContext()
+        refreshStatusItem()
+    }
+
+    @objc private func activeApplicationDidChange(_ notification: Notification) {
         rawLog("[AppDelegate] activeApplicationDidChange -> resetContext")
+        resetConversionContext()
+        checkAndStartHotKeysIfNeeded()
+        let app = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
+            ?? NSWorkspace.shared.frontmostApplication
+        ensureManualAccessibilityIfNeeded(for: app)
+    }
+
+    @objc private func applicationDidTerminate(_ notification: Notification) {
+        if let app = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication {
+            enabledManualAXPids.remove(app.processIdentifier)
+        }
+    }
+
+    @objc private func screenDidLockOrSleep() {
+        rawLog("[AppDelegate] screenDidLockOrSleep -> resetContext")
         resetConversionContext()
     }
 
@@ -112,6 +216,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             hotKeys?.stop()
             rebuildMenu()
         }
+
+        reschedulePermissionTimer(trustedAndRunning: isTrusted && (hotKeys?.isRunning == true))
     }
 
     // * -- Застосування змінених налаштувань --
@@ -119,6 +225,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         resetConversionContext()
         checkAndStartHotKeysIfNeeded()
         rebuildMenu()
+        settingsWindowController?.syncControlsFromState()
     }
 
     // * -- Збирання меню status bar --
@@ -126,11 +233,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard let statusItem else {
             return
         }
-
-        statusItem.button?.title = ""
-        statusItem.button?.image = statusIcon()
-        statusItem.button?.imagePosition = .imageOnly
-        statusItem.button?.toolTip = statusTooltip()
+        refreshStatusItem()
 
         let menu = NSMenu()
         menu.addItem(makeItem(title: t(state.settings.isEnabled ? .pause : .resume), action: #selector(toggleEnabled)))
@@ -157,30 +260,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         statusItem.menu = menu
     }
 
-    // * -- Іконка status bar --
-    private func statusIcon() -> NSImage {
-        guard state.settings.isEnabled else {
-            return StatusIconFactory.make(.paused)
+    private func refreshStatusItem() {
+        guard let button = statusItem?.button else { return }
+        let prefix = isTestBuild() ? "FreePunto [TEST]: " : "FreePunto: "
+        button.title = ""
+        button.imagePosition = .imageOnly
+        if state.settings.isEnabled {
+            let hint = state.engine.nextLayoutLanguageHint(settings: state.settings,
+                                                           enabledLanguages: inputSources.activeLanguages())
+            let fixed = state.settings.switchingMode == .fixedTarget
+            button.image = StatusIconFactory.make(.language(hint, fixedMode: fixed))
+            if !isShowingCommandStatus { button.toolTip = prefix + hint.statusTitle + (fixed ? "*" : "") }
+        } else {
+            button.image = StatusIconFactory.make(.paused)
+            if !isShowingCommandStatus { button.toolTip = prefix + "PAUSE" }
         }
-
-        let activeLangs = inputSources.activeLanguages()
-        return StatusIconFactory.make(.language(
-            state.engine.nextLayoutLanguageHint(settings: state.settings, enabledLanguages: activeLangs),
-            fixedMode: state.settings.switchingMode == .fixedTarget
-        ))
-    }
-
-    // Tooltip залишаємо текстовим, щоб на hover був зрозумілий поточний стан.
-    private func statusTooltip() -> String {
-        let isTest = isTestBuild()
-        let prefix = isTest ? "FreePunto [TEST]: " : "FreePunto: "
-        guard state.settings.isEnabled else {
-            return "\(prefix)PAUSE"
-        }
-
-        let activeLangs = inputSources.activeLanguages()
-        let hint = state.engine.nextLayoutLanguageHint(settings: state.settings, enabledLanguages: activeLangs).statusTitle
-        return state.settings.switchingMode == .fixedTarget ? "\(prefix)\(hint)*" : "\(prefix)\(hint)"
     }
 
 // * -- Допоміжні методи для створення меню і обробки команд --
@@ -296,9 +390,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if let path = Bundle.main.executablePath,
            let attributes = try? FileManager.default.attributesOfItem(atPath: path),
            let modificationDate = attributes[.modificationDate] as? Date {
-            let formatter = DateFormatter()
-            formatter.dateFormat = "HH:mm"
-            buildTimeStr = formatter.string(from: modificationDate)
+            buildTimeStr = Self.buildTimeFormatter.string(from: modificationDate)
         } else {
             buildTimeStr = "--:--"
         }
@@ -325,11 +417,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func reportCommandStatus(_ key: AppText.Key) {
         statusGeneration &+= 1
         let receipt = statusGeneration
+        isShowingCommandStatus = true
+        rawLog("[AppDelegate] command status=\(key)")
         statusItem?.button?.toolTip = t(key)
         NSSound.beep()
         DispatchQueue.main.asyncAfter(deadline: .now() + 4) { [weak self] in
             guard let self, self.statusGeneration == receipt else { return }
-            self.statusItem?.button?.toolTip = nil
+            self.isShowingCommandStatus = false
+            self.refreshStatusItem()
         }
     }
 
@@ -343,21 +438,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return
         }
         isRunningCommand = true
+        hasActiveContext = true
         let capturedInteraction = interactionGeneration
+        let startedAt = ProcessInfo.processInfo.systemUptime
 
         rawLog("[AppDelegate] performTextCommand ENTRY, enabled=\(state.settings.isEnabled)")
 
         // Захоплюємо bundleIdentifier, accessibility і фокусований елемент на головному потоці.
-        let bundleID = NSWorkspace.shared.frontmostApplication?.bundleIdentifier
+        let frontmostApp = NSWorkspace.shared.frontmostApplication
+        let bundleID = frontmostApp?.bundleIdentifier
         let hasAX = Diagnostics.accessibilityTrusted(prompt: false)
         let focusedEl: AXUIElement? = {
-            guard hasAX else { return nil }
-            guard let app = NSWorkspace.shared.frontmostApplication else { return nil }
-            let appElement = AXUIElementCreateApplication(app.processIdentifier)
+            guard hasAX, let app = frontmostApp else { return nil }
+            let pid = app.processIdentifier
+            let appElement = AXUIElementCreateApplication(pid)
+            AXHelper.configureTimeout(appElement)
 
-            // Вмикаємо доступність для Chromium/Electron (VS Code, Antigravity, Chrome)
-            AXUIElementSetAttributeValue(appElement, "AXManualAccessibility" as CFString, kCFBooleanTrue)
-            AXUIElementSetAttributeValue(appElement, "AXEnhancedUserInterface" as CFString, kCFBooleanTrue)
+            // Вмикаємо доступність для Chromium/Electron один раз на PID (fallback якщо ще не прогріто).
+            if AppEnvironmentClassifier.needsManualAccessibility(bundleIdentifier: bundleID),
+               !enabledManualAXPids.contains(pid) {
+                enabledManualAXPids.insert(pid)
+                AXUIElementSetAttributeValue(appElement, "AXManualAccessibility" as CFString, kCFBooleanTrue)
+                AXUIElementSetAttributeValue(appElement, "AXEnhancedUserInterface" as CFString, kCFBooleanTrue)
+            }
 
             var focusedValue: CFTypeRef?
             var result = AXUIElementCopyAttributeValue(appElement, kAXFocusedUIElementAttribute as CFString, &focusedValue)
@@ -366,24 +469,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             if result != .success {
                 var windowValue: CFTypeRef?
                 if AXUIElementCopyAttributeValue(appElement, kAXFocusedWindowAttribute as CFString, &windowValue) == .success,
-                   let win = windowValue as! AXUIElement? {
-                    result = AXUIElementCopyAttributeValue(win, kAXFocusedUIElementAttribute as CFString, &focusedValue)
+                   let win = windowValue, CFGetTypeID(win) == AXUIElementGetTypeID() {
+                    let windowElement = win as! AXUIElement
+                    AXHelper.configureTimeout(windowElement)
+                    result = AXUIElementCopyAttributeValue(windowElement, kAXFocusedUIElementAttribute as CFString, &focusedValue)
                 }
             }
 
             // Fallback 2: глобальний systemWide елемент
             if result != .success {
                 let sys = AXUIElementCreateSystemWide()
+                AXHelper.configureTimeout(sys)
                 result = AXUIElementCopyAttributeValue(sys, kAXFocusedUIElementAttribute as CFString, &focusedValue)
             }
 
             if result == .success, let focusedValue, CFGetTypeID(focusedValue) == AXUIElementGetTypeID() {
-                let el = (focusedValue as! AXUIElement)
-                var roleRef: CFTypeRef?
-                AXUIElementCopyAttributeValue(el, kAXRoleAttribute as CFString, &roleRef)
-                let roleStr = roleRef as? String ?? "nil"
-                rawLog("performTextCommand: focusedEl=yes role=\(roleStr)")
-                return el
+                let element = focusedValue as! AXUIElement
+                AXHelper.configureTimeout(element)
+                return element
             }
 
             rawLog("performTextCommand: focusedEl=no, AX error=\(result.rawValue)")
@@ -393,11 +496,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         commandQueue.async { [weak self] in
             guard let self else { return }
+            self.textIO.resetCommandFailure()
+            var acceptsRepeat = false
             defer {
+                let canRepeat = acceptsRepeat && self.textIO.isCommandContextCurrent()
                 self.textIO.endCommand()
+                let milliseconds = Int((ProcessInfo.processInfo.systemUptime - startedAt) * 1000)
+                rawLog("[AppDelegate] command completed in \(milliseconds) ms")
                 DispatchQueue.main.async {
                     self.isRunningCommand = false
-                    self.rebuildMenu()
+                    self.refreshStatusItem()
+                    let repeatRequested = self.pendingLayoutRepeat == capturedInteraction
+                    self.pendingLayoutRepeat = nil
+                    if canRepeat, repeatRequested, self.interactionGeneration == capturedInteraction {
+                        self.performLayoutConversion()
+                    }
                 }
             }
             guard DispatchQueue.main.sync(execute: {
@@ -407,7 +520,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                   let target = self.textIO.readTarget(bundleIdentifier: bundleID, hasAccessibility: hasAX, focusedElement: focusedEl),
                   let identity = self.textIO.currentTargetIdentity,
                   self.textIO.isTargetCurrent(target) else {
-                DispatchQueue.main.async { self.reportCommandStatus(.noReliableTarget) }
+                let status = hasAX ? self.textIO.commandFailure ?? .noReliableTarget : .accessibilityUnavailable
+                DispatchQueue.main.async { self.reportCommandStatus(status) }
                 return
             }
             // Невдала підготовка навмисно зберігає невизначений receipt: його очищення
@@ -425,6 +539,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let outcome = result.requiresTextReplacement
                 ? self.textIO.replace(target, with: result.replacementText)
                 : ReplaceOutcome.successVerified
+            acceptsRepeat = outcome != .failed
             switch outcome {
             case .successVerified:
                 // Commit і зміна джерела вводу мають бачити ту саму актуальну ціль.
@@ -435,6 +550,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     }
                     if let token = prepared.token,
                        !self.state.engine.commitPendingConversion(token) { return }
+                    self.statusGeneration &+= 1
+                    self.isShowingCommandStatus = false
                     if let language = result.targetLanguage {
                         self.layoutChangeGeneration &+= 1
                         let layoutReceipt = self.layoutChangeGeneration
@@ -454,7 +571,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 DispatchQueue.main.async { self.reportCommandStatus(.replacementUnconfirmed) }
             case .failed:
                 if let token = prepared.token { self.state.engine.discardPendingConversion(token) }
-                DispatchQueue.main.async { self.reportCommandStatus(.couldNotReplaceText) }
+                let status = self.textIO.commandFailure ?? .couldNotReplaceText
+                DispatchQueue.main.async { self.reportCommandStatus(status) }
             }
         }
     }
@@ -466,6 +584,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
 // * -- Загальний сценарій текстової команди --
     private func performLayoutConversion() {
+        guard state.settings.isEnabled else { return }
+        if isRunningCommand {
+            pendingLayoutRepeat = interactionGeneration
+            return
+        }
         rawLog("[AppDelegate] performLayoutConversion")
         let activeLangs = inputSources.activeLanguages()
         let currentLang = inputSources.currentLanguage()
@@ -563,28 +686,41 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     // * -- Вікно налаштувань --
     @objc private func openSettings() {
         if settingsWindowController == nil {
-            settingsWindowController = SettingsWindowController(state: state)
+            settingsWindowController = SettingsWindowController(
+                state: state,
+                showPermissions: { [weak self] in
+                    self?.openPermissions()
+                },
+                onRecordingChanged: { [weak self] recording in
+                    self?.hotKeys?.isSuspended = recording
+                }
+            )
         }
+        settingsWindowController?.syncControlsFromState()
         settingsWindowController?.showWindow(nil)
-        NSApp.activate(ignoringOtherApps: true)
+        NSApp.activate()
     }
 
     // * -- Перемикання запуску при вході --
     @objc private func toggleLaunchAtLogin() {
-        let requestedValue = !state.settings.launchAtLogin
+        let requestedValue = !LaunchAtLoginController.isEnabled
 
         do {
-            try LaunchAtLoginController.setEnabled(requestedValue)
-            state.settings.launchAtLogin = requestedValue
+            let status = try LaunchAtLoginController.setEnabled(requestedValue)
+            state.settings.launchAtLogin = (status == .enabled)
+            if status == .requiresApproval {
+                Diagnostics.showLoginItemApprovalAlert(language: state.settings.interfaceLanguage)
+            }
         } catch {
-            state.settings.launchAtLogin = false
+            state.settings.launchAtLogin = LaunchAtLoginController.isEnabled
             Diagnostics.showError(t(.launchAtLoginUnavailable), detail: error.localizedDescription, language: state.settings.interfaceLanguage)
         }
     }
 
 // * -- Відкриття вікна дозволів --
     @objc private func openPermissions() {
-        Diagnostics.showPermissionsWindow(language: state.settings.interfaceLanguage)
+        Diagnostics.showPermissionsWindow(hotKeysActive: hotKeys?.isRunning == true,
+                                          language: state.settings.interfaceLanguage)
     }
 
 // * -- Вихід із застосунку --

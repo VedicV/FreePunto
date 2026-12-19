@@ -3,19 +3,27 @@ import PuntoCore
 
 // * -- Іконка для рядка меню --
 enum StatusIconFactory {
-    enum Kind {
+    enum Kind: Hashable {
         case language(PuntoLanguage, fixedMode: Bool)
         case paused
     }
 
-    // * -- Створення поточної іконки статусу --
+    private static var cache: [Kind: NSImage] = [:]
+
+    // * -- Створення поточної іконки статусу з кешуванням (7 можливих станів) --
     static func make(_ kind: Kind) -> NSImage {
+        if let cached = cache[kind] {
+            return cached
+        }
+        let image: NSImage
         switch kind {
         case .language(let language, let fixedMode):
-            return languageIcon(language.statusTitle, fixedMode: fixedMode)
+            image = languageIcon(language.statusTitle, fixedMode: fixedMode)
         case .paused:
-            return pauseIcon()
+            image = pauseIcon()
         }
+        cache[kind] = image
+        return image
     }
 
     // Малюємо вузьку клавішу: знизу ліворуч `⌃`, зверху праворуч мова або пауза.

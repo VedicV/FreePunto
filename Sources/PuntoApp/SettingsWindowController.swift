@@ -3,16 +3,46 @@ import PuntoCore
 
 // * -- Вікно налаштувань --
 final class SettingsWindowController: NSWindowController, NSWindowDelegate {
+    private enum HotKeySlot {
+        case main
+        case letterCase
+        case transliteration
+        case pause
+    }
+
     private let state: AppState
+    private let showPermissions: () -> Void
+    private let onRecordingChanged: (Bool) -> Void
     private var recordingMonitor: Any?
     private weak var activeRecordingButton: NSButton?
     private var sleeves: [ClosureSleeve] = []
+    private var isApplyingLocalEdit = false
+
+    private weak var enabledCheckbox: NSButton?
+    private weak var launchAtLoginCheckbox: NSButton?
+    private weak var switchingModePopup: NSPopUpButton?
+    private weak var fixedTargetPopup: NSPopUpButton?
+    private weak var transliterationTargetPopup: NSPopUpButton?
+    private weak var caseModePopup: NSPopUpButton?
+    private weak var interfaceLanguagePopup: NSPopUpButton?
+    private weak var singleControlSidePopup: NSPopUpButton?
+    private weak var mainHotKeyLabel: NSTextField?
+    private weak var restoreControlButton: NSButton?
+    private weak var caseHotKeyLabel: NSTextField?
+    private weak var transliterationHotKeyLabel: NSTextField?
+    private weak var pauseHotKeyLabel: NSTextField?
 
     // * -- Створення вікна --
-    init(state: AppState) {
+    init(
+        state: AppState,
+        showPermissions: @escaping () -> Void,
+        onRecordingChanged: @escaping (Bool) -> Void
+    ) {
         self.state = state
+        self.showPermissions = showPermissions
+        self.onRecordingChanged = onRecordingChanged
         let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 710, height: 530),
+            contentRect: NSRect(x: 0, y: 0, width: 710, height: 570),
             styleMask: [.titled, .closable],
             backing: .buffered,
             defer: false
@@ -32,12 +62,47 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         buildContent()
     }
 
+    /// Синхронізує елементи вже відкритого вікна зі змінами з меню статус-бара.
+    func syncControlsFromState() {
+        guard !isApplyingLocalEdit, window?.isVisible == true else { return }
+        enabledCheckbox?.state = state.settings.isEnabled ? .on : .off
+        launchAtLoginCheckbox?.state = LaunchAtLoginController.isEnabled ? .on : .off
+        selectPopupItem(switchingModePopup, matching: state.settings.switchingMode)
+        selectPopupItem(fixedTargetPopup, matching: state.settings.fixedTargetLanguage)
+        selectPopupItem(transliterationTargetPopup, matching: state.settings.transliterationTargetLanguage)
+        selectPopupItem(caseModePopup, matching: state.settings.caseMode)
+        selectPopupItem(interfaceLanguagePopup, matching: state.settings.interfaceLanguage)
+        selectPopupItem(singleControlSidePopup, matching: state.settings.singleControlSide)
+        singleControlSidePopup?.isEnabled = (state.settings.mainHotKey == .singleControl)
+        mainHotKeyLabel?.stringValue = state.settings.mainHotKey.displayTitle
+        restoreControlButton?.isEnabled = (state.settings.mainHotKey != .singleControl)
+        caseHotKeyLabel?.stringValue = state.settings.caseHotKey.displayTitle
+        transliterationHotKeyLabel?.stringValue = state.settings.transliterationHotKey.displayTitle
+        pauseHotKeyLabel?.stringValue = state.settings.pauseHotKey.displayTitle
+    }
+
+    private func selectPopupItem<Value: Equatable>(_ popup: NSPopUpButton?, matching target: Value) {
+        guard let popup else { return }
+        for index in 0..<popup.numberOfItems {
+            if let box = popup.item(at: index)?.representedObject as? Box<Value>, box.value == target {
+                popup.selectItem(at: index)
+                return
+            }
+        }
+    }
+
+    private func applyLocalEdit(_ body: () -> Void) {
+        isApplyingLocalEdit = true
+        defer { isApplyingLocalEdit = false }
+        body()
+    }
+
     // * -- Збирання вікна налаштувань --
     private func buildContent() {
         stopRecording()
         sleeves = []
         window?.title = t(.settingsTitle)
-        window?.setContentSize(NSSize(width: 710, height: 530))
+        window?.setContentSize(NSSize(width: 710, height: 570))
 
         // Створюємо стек для розміщення елементів налаштувань.
         let stack = NSStackView()
@@ -48,16 +113,22 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         stack.translatesAutoresizingMaskIntoConstraints = false
 
         // Основні налаштування застосунку.
-        stack.addArrangedSubview(makeCheckbox(
+        let enabledBox = makeCheckbox(
             title: t(.enabled),
             isOn: state.settings.isEnabled,
-            action: { [weak self] isOn in self?.state.settings.isEnabled = isOn }
-        ))
+            action: { [weak self] isOn in
+                self?.applyLocalEdit { self?.state.settings.isEnabled = isOn }
+            }
+        )
+        enabledCheckbox = enabledBox
+        stack.addArrangedSubview(enabledBox)
 
-        stack.addArrangedSubview(makeLaunchAtLoginCheckbox())
+        let loginBox = makeLaunchAtLoginCheckbox()
+        launchAtLoginCheckbox = loginBox
+        stack.addArrangedSubview(loginBox)
 
         // Налаштування режимів роботи.
-        stack.addArrangedSubview(makePopupRow(
+        let (switchingRow, switchingPopup) = makePopupRow(
             title: t(.switchingMode),
             values: SwitchingMode.allCases,
             selected: state.settings.switchingMode,
@@ -65,79 +136,132 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
                 AppText.switchingModeTitle(mode, self?.state.settings.interfaceLanguage ?? .systemDefault)
             },
             action: { [weak self] mode in
-                self?.state.settings.switchingMode = mode
-                self?.state.engine.resetContext()
+                self?.applyLocalEdit {
+                    self?.state.settings.switchingMode = mode
+                    self?.state.engine.resetContext()
+                }
             }
-        ))
+        )
+        switchingModePopup = switchingPopup
+        stack.addArrangedSubview(switchingRow)
 
         // Налаштування фіксованої цільової мови.
-        stack.addArrangedSubview(makePopupRow(
+        let (fixedRow, fixedPopup) = makePopupRow(
             title: t(.fixedTarget),
             values: [.russian, .ukrainian],
             selected: state.settings.fixedTargetLanguage,
             titleProvider: { $0.statusTitle },
             action: { [weak self] language in
-                self?.state.settings.fixedTargetLanguage = language
-                self?.state.engine.resetContext()
+                self?.applyLocalEdit {
+                    self?.state.settings.fixedTargetLanguage = language
+                    self?.state.engine.resetContext()
+                }
             }
-        ))
+        )
+        fixedTargetPopup = fixedPopup
+        stack.addArrangedSubview(fixedRow)
 
-    // Налаштування мови для транслітерації.
-        stack.addArrangedSubview(makePopupRow(
+        // Налаштування мови для транслітерації.
+        let (translitRow, translitPopup) = makePopupRow(
             title: t(.transliterationTarget),
             values: [.russian, .ukrainian],
             selected: state.settings.transliterationTargetLanguage,
             titleProvider: { $0.statusTitle },
             action: { [weak self] language in
-                self?.state.settings.transliterationTargetLanguage = language
+                self?.applyLocalEdit {
+                    self?.state.settings.transliterationTargetLanguage = language
+                }
             }
-        ))
-    // Налаштування режиму зміни регістру.
-        stack.addArrangedSubview(makePopupRow(
+        )
+        transliterationTargetPopup = translitPopup
+        stack.addArrangedSubview(translitRow)
+
+        // Налаштування режиму зміни регістру.
+        let (caseRow, casePopup) = makePopupRow(
             title: t(.caseMode),
             values: CaseMode.allCases,
             selected: state.settings.caseMode,
             titleProvider: { [weak self] mode in
                 AppText.caseModeTitle(mode, self?.state.settings.interfaceLanguage ?? .systemDefault)
             },
-            action: { [weak self] mode in self?.state.settings.caseMode = mode }
-        ))
+            action: { [weak self] mode in
+                self?.applyLocalEdit { self?.state.settings.caseMode = mode }
+            }
+        )
+        caseModePopup = casePopup
+        stack.addArrangedSubview(caseRow)
 
-    // Налаштування мови інтерфейсу застосунку.
-        stack.addArrangedSubview(makePopupRow(
+        // Налаштування мови інтерфейсу застосунку.
+        let (interfaceRow, interfacePopup) = makePopupRow(
             title: t(.interfaceLanguage),
             values: InterfaceLanguage.allCases,
             selected: state.settings.interfaceLanguage,
             titleProvider: { $0.title },
             action: { [weak self] language in
-                self?.state.settings.interfaceLanguage = language
-                self?.buildContent()
+                self?.applyLocalEdit { self?.state.settings.interfaceLanguage = language }
+                DispatchQueue.main.async { [weak self] in
+                    self?.buildContent()
+                }
             }
-        ))
+        )
+        interfaceLanguagePopup = interfacePopup
+        stack.addArrangedSubview(interfaceRow)
 
         addSeparator(to: stack)
-       
+
         // Налаштування гарячих клавіш.
         stack.addArrangedSubview(makeMainHotKeyRow())
-        stack.addArrangedSubview(makeHotKeyRow(
+
+        let (controlSideRow, controlSidePopup) = makePopupRow(
+            title: t(.singleControlSide),
+            values: SingleControlSide.allCases,
+            selected: state.settings.singleControlSide,
+            titleProvider: { [weak self] side in
+                AppText.singleControlSideTitle(side, self?.state.settings.interfaceLanguage ?? .systemDefault)
+            },
+            action: { [weak self] side in
+                self?.applyLocalEdit { self?.state.settings.singleControlSide = side }
+            }
+        )
+        controlSidePopup.isEnabled = (state.settings.mainHotKey == .singleControl)
+        singleControlSidePopup = controlSidePopup
+        stack.addArrangedSubview(controlSideRow)
+
+        let (caseHotKeyRow, caseLabel) = makeHotKeyRow(
+            slot: .letterCase,
             title: t(.caseHotkey),
             hotKey: state.settings.caseHotKey,
-            update: { [weak self] hotKey in self?.state.settings.caseHotKey = hotKey }
-        ))
-        stack.addArrangedSubview(makeHotKeyRow(
+            update: { [weak self] hotKey in
+                self?.applyLocalEdit { self?.state.settings.caseHotKey = hotKey }
+            }
+        )
+        caseHotKeyLabel = caseLabel
+        stack.addArrangedSubview(caseHotKeyRow)
+
+        let (translitHotKeyRow, translitLabel) = makeHotKeyRow(
+            slot: .transliteration,
             title: t(.transliterationHotkey),
             hotKey: state.settings.transliterationHotKey,
-            update: { [weak self] hotKey in self?.state.settings.transliterationHotKey = hotKey }
-        ))
-        stack.addArrangedSubview(makeHotKeyRow(
+            update: { [weak self] hotKey in
+                self?.applyLocalEdit { self?.state.settings.transliterationHotKey = hotKey }
+            }
+        )
+        transliterationHotKeyLabel = translitLabel
+        stack.addArrangedSubview(translitHotKeyRow)
+
+        let (pauseHotKeyRow, pauseLabel) = makeHotKeyRow(
+            slot: .pause,
             title: t(.pauseHotkey),
             hotKey: state.settings.pauseHotKey,
-            update: { [weak self] hotKey in self?.state.settings.pauseHotKey = hotKey }
-        ))
+            update: { [weak self] hotKey in
+                self?.applyLocalEdit { self?.state.settings.pauseHotKey = hotKey }
+            }
+        )
+        pauseHotKeyLabel = pauseLabel
+        stack.addArrangedSubview(pauseHotKeyRow)
 
         // Налаштування доступів macOS.
         addSeparator(to: stack)
-        // Доступи macOS.
         let permissions = NSButton(title: t(.openPermissions), target: self, action: #selector(openPermissions))
         stack.addArrangedSubview(permissions)
 
@@ -153,7 +277,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     }
 
     // Базовий checkbox із closure-обробником.
-    private func makeCheckbox(title: String, isOn: Bool, action: @escaping (Bool) -> Void) -> NSView {
+    private func makeCheckbox(title: String, isOn: Bool, action: @escaping (Bool) -> Void) -> NSButton {
         let button = NSButton(checkboxWithTitle: title, target: nil, action: nil)
         button.state = isOn ? .on : .off
         let sleeve = retainSleeve {
@@ -164,19 +288,24 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         return button
     }
 
-    // Checkbox запуску при вході з обробкою помилки ServiceManagement.
-    private func makeLaunchAtLoginCheckbox() -> NSView {
+    // Checkbox запуску при вході з синхронізацією реального статусу ServiceManagement.
+    private func makeLaunchAtLoginCheckbox() -> NSButton {
         let button = NSButton(checkboxWithTitle: t(.launchAtLogin), target: nil, action: nil)
-        button.state = state.settings.launchAtLogin ? .on : .off
+        button.state = LaunchAtLoginController.isEnabled ? .on : .off
         let sleeve = retainSleeve { [weak self, weak button] in
             guard let self, let button else { return }
             let requestedValue = button.state == .on
             do {
-                try LaunchAtLoginController.setEnabled(requestedValue)
-                self.state.settings.launchAtLogin = requestedValue
+                let status = try LaunchAtLoginController.setEnabled(requestedValue)
+                let enabled = (status == .enabled)
+                self.applyLocalEdit { self.state.settings.launchAtLogin = enabled }
+                button.state = enabled ? .on : .off
+                if status == .requiresApproval {
+                    Diagnostics.showLoginItemApprovalAlert(language: self.state.settings.interfaceLanguage)
+                }
             } catch {
-                self.state.settings.launchAtLogin = false
-                button.state = .off
+                self.applyLocalEdit { self.state.settings.launchAtLogin = LaunchAtLoginController.isEnabled }
+                button.state = LaunchAtLoginController.isEnabled ? .on : .off
                 Diagnostics.showError(self.t(.launchAtLoginUnavailable), detail: error.localizedDescription, language: self.state.settings.interfaceLanguage)
             }
         }
@@ -192,7 +321,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         selected: Value,
         titleProvider: @escaping (Value) -> String,
         action: @escaping (Value) -> Void
-    ) -> NSView {
+    ) -> (NSView, NSPopUpButton) {
         let row = rowStack()
         row.addArrangedSubview(label(title))
 
@@ -213,7 +342,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         popup.target = sleeve
         popup.action = #selector(ClosureSleeve.invoke)
         row.addArrangedSubview(popup)
-        return row
+        return (row, popup)
     }
 
     // Налаштування основної команди: за замовчуванням Control, але можна записати явну комбінацію.
@@ -223,20 +352,23 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
 
         let valueLabel = NSTextField(labelWithString: state.settings.mainHotKey.displayTitle)
         valueLabel.widthAnchor.constraint(equalToConstant: 140).isActive = true
+        mainHotKeyLabel = valueLabel
         row.addArrangedSubview(valueLabel)
 
         let restore = NSButton(title: t(.restoreControl), target: nil, action: nil)
         restore.widthAnchor.constraint(equalToConstant: 150).isActive = true
         restore.isEnabled = state.settings.mainHotKey != .singleControl
+        restoreControlButton = restore
 
         let record = NSButton(title: t(.record), target: nil, action: nil)
         record.widthAnchor.constraint(equalToConstant: 150).isActive = true
         let recordSleeve = retainSleeve { [weak self, weak record, weak valueLabel, weak restore] in
             guard let self, let record, let valueLabel else { return }
-            self.startRecording(button: record) { hotKey in
+            self.startRecording(slot: .main, button: record) { hotKey in
                 valueLabel.stringValue = hotKey.displayTitle
-                self.state.settings.mainHotKey = hotKey
+                self.applyLocalEdit { self.state.settings.mainHotKey = hotKey }
                 restore?.isEnabled = (hotKey != .singleControl)
+                self.singleControlSidePopup?.isEnabled = (hotKey == .singleControl)
             }
         }
         record.target = recordSleeve
@@ -245,9 +377,10 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
 
         let restoreSleeve = retainSleeve { [weak self, weak valueLabel, weak restore] in
             guard let self else { return }
-            self.state.settings.mainHotKey = .singleControl
+            self.applyLocalEdit { self.state.settings.mainHotKey = .singleControl }
             valueLabel?.stringValue = self.state.settings.mainHotKey.displayTitle
             restore?.isEnabled = false
+            self.singleControlSidePopup?.isEnabled = true
         }
         restore.target = restoreSleeve
         restore.action = #selector(ClosureSleeve.invoke)
@@ -257,7 +390,12 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     }
 
     // Рядок запису гарячої клавіші.
-    private func makeHotKeyRow(title: String, hotKey: HotKey, update: @escaping (HotKey) -> Void) -> NSView {
+    private func makeHotKeyRow(
+        slot: HotKeySlot,
+        title: String,
+        hotKey: HotKey,
+        update: @escaping (HotKey) -> Void
+    ) -> (NSView, NSTextField) {
         let row = rowStack()
         row.addArrangedSubview(label(title))
 
@@ -269,7 +407,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         record.widthAnchor.constraint(equalToConstant: 150).isActive = true
         let sleeve = retainSleeve { [weak self, weak record, weak valueLabel] in
             guard let self, let record, let valueLabel else { return }
-            self.startRecording(button: record) { hotKey in
+            self.startRecording(slot: slot, button: record) { hotKey in
                 valueLabel.stringValue = hotKey.displayTitle
                 update(hotKey)
             }
@@ -277,14 +415,15 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         record.target = sleeve
         record.action = #selector(ClosureSleeve.invoke)
         row.addArrangedSubview(record)
-        return row
+        return (row, valueLabel)
     }
 
-    // Локальний запис наступного keyDown для налаштування hotkey.
-    private func startRecording(button: NSButton, update: @escaping (HotKey) -> Void) {
+    // Локальний запис наступного keyDown для налаштування hotkey (із тимчасовою паузою глобального tap).
+    private func startRecording(slot: HotKeySlot, button: NSButton, update: @escaping (HotKey) -> Void) {
         stopRecording()
         activeRecordingButton = button
         button.title = t(.pressKeys)
+        onRecordingChanged(true)
         recordingMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self, weak button] event in
             guard let self else { return nil }
             let modifiers = HotKeyModifiers(modifierFlags: event.modifierFlags)
@@ -300,7 +439,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
 
             // Валідація: гаряча клавіша повинна містити хоча б один модифікатор (Cmd/Opt/Ctrl/Shift)
             // або бути F-клавішею (F1–F12). Одиночні літери заборонені, щоб не блокувати звичайний ввід!
-            let isFunctionKey = (keyCode >= 120 && keyCode <= 122) || (keyCode >= 96 && keyCode <= 101) || (keyCode >= 109 && keyCode <= 111) || keyCode == 103 || keyCode == 118
+            let isFunctionKey = HotKey.isFunctionKey(keyCode)
             let hasModifiers = !modifiers.isEmpty
 
             if !hasModifiers && !isFunctionKey {
@@ -311,11 +450,11 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
 
             let hotKey = HotKey.combination(keyCode: keyCode, modifiers: modifiers)
 
-            // Перевірка конфлікту з іншими гарячими клавішами
-            if self.hasConflict(with: hotKey) {
+            // Перевірка конфлікту тільки з іншими діями (поточний слот дозволено перезаписати тією ж комбінацією)
+            if self.hasConflict(with: hotKey, excluding: slot) {
                 NSSound.beep()
                 rawLog("startRecording: виявлено конфлікт гарячих клавіш з \(hotKey.displayTitle)")
-                Diagnostics.showError("Ця комбінація вже використовується для іншої дії!", language: self.state.settings.interfaceLanguage)
+                Diagnostics.showError(self.t(.hotkeyConflict), language: self.state.settings.interfaceLanguage)
                 button?.title = self.t(.record)
                 self.activeRecordingButton = nil
                 self.stopRecording()
@@ -330,23 +469,29 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         }
     }
 
-    private func hasConflict(with hotKey: HotKey) -> Bool {
-        let existing = [
-            state.settings.mainHotKey,
-            state.settings.caseHotKey,
-            state.settings.transliterationHotKey,
-            state.settings.pauseHotKey
+    private func hasConflict(with hotKey: HotKey, excluding slot: HotKeySlot) -> Bool {
+        let entries: [(HotKeySlot, HotKey)] = [
+            (.main, state.settings.mainHotKey),
+            (.letterCase, state.settings.caseHotKey),
+            (.transliteration, state.settings.transliterationHotKey),
+            (.pause, state.settings.pauseHotKey),
         ]
-        return existing.contains(hotKey)
+        return entries.contains { entry in
+            entry.0 != slot && entry.1 == hotKey
+        }
     }
 
     private func stopRecording() {
+        let wasRecording = recordingMonitor != nil || activeRecordingButton != nil
         if let recordingMonitor {
             NSEvent.removeMonitor(recordingMonitor)
         }
         recordingMonitor = nil
         activeRecordingButton?.title = t(.record)
         activeRecordingButton = nil
+        if wasRecording {
+            onRecordingChanged(false)
+        }
     }
 
     // MARK: - NSWindowDelegate
@@ -363,7 +508,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     }
 
     @objc private func openPermissions() {
-        Diagnostics.showPermissionsWindow(language: state.settings.interfaceLanguage)
+        showPermissions()
     }
 
     private func rowStack() -> NSStackView {

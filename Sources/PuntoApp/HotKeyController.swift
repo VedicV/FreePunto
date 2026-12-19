@@ -16,9 +16,15 @@ final class HotKeyController {
     private var eventTap: CFMachPort?
     private var runLoopSource: CFRunLoopSource?
     private var singleControlCandidate = false
+    private var singleControlDownTime: TimeInterval?
+    private static let singleControlMaxTapDuration: TimeInterval = 0.35
+
+    /// Тимчасово пропускає всі події під час запису гарячих клавіш у вікні налаштувань.
+    var isSuspended = false
 
     var isRunning: Bool {
-        eventTap != nil
+        guard let eventTap, runLoopSource != nil else { return false }
+        return CFMachPortIsValid(eventTap) && CGEvent.tapIsEnabled(tap: eventTap)
     }
 
     init(settingsProvider: @escaping () -> PuntoSettings, actions: Actions) {
@@ -37,6 +43,7 @@ final class HotKeyController {
             (1 << CGEventType.leftMouseDown.rawValue) |
             (1 << CGEventType.rightMouseDown.rawValue) |
             (1 << CGEventType.otherMouseDown.rawValue) |
+            (1 << CGEventType.scrollWheel.rawValue) |
             (1 << CGEventType.tapDisabledByTimeout.rawValue) |
             (1 << CGEventType.tapDisabledByUserInput.rawValue)
 
@@ -82,11 +89,10 @@ final class HotKeyController {
             return false
         }
 
+        guard let source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, createdTap, 0) else { return false }
         eventTap = createdTap
-        runLoopSource = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, createdTap, 0)
-        if let runLoopSource {
-            CFRunLoopAddSource(CFRunLoopGetMain(), runLoopSource, .commonModes)
-        }
+        runLoopSource = source
+        CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
         CGEvent.tapEnable(tap: createdTap, enable: true)
         rawLog("HotKeyController: глобальний event tap успішно активовано")
         return true
@@ -102,7 +108,12 @@ final class HotKeyController {
         }
         eventTap = nil
         runLoopSource = nil
+        resetSingleControlState()
+    }
+
+    private func resetSingleControlState() {
         singleControlCandidate = false
+        singleControlDownTime = nil
     }
 
     // * -- Обробка події клавіатури --
@@ -130,11 +141,23 @@ final class HotKeyController {
             return Unmanaged.passUnretained(event)
         }
 
+        // Під час запису комбінації у налаштуваннях не перехоплюємо події.
+        if isSuspended {
+            resetSingleControlState()
+            return Unmanaged.passUnretained(event)
+        }
+
+        // Прокручування з затиснутим Control (наприклад, zoom) скасовує одиночний Control.
+        if type == .scrollWheel {
+            resetSingleControlState()
+            return Unmanaged.passUnretained(event)
+        }
+
         let settings = settingsProvider()
 
         // Будь-який клік миші скасовує кандидата на одиночне натискання Control.
         if type == .leftMouseDown || type == .rightMouseDown || type == .otherMouseDown {
-            singleControlCandidate = false
+            resetSingleControlState()
             actions.interaction()
             return Unmanaged.passUnretained(event)
         }
@@ -149,10 +172,11 @@ final class HotKeyController {
             return Unmanaged.passUnretained(event)
         }
 
-        singleControlCandidate = false
+        resetSingleControlState()
 
         // Pause працює навіть при вимкненому FreePunto.
         if matches(settings.pauseHotKey, event: event) {
+            guard event.getIntegerValueField(.keyboardEventAutorepeat) == 0 else { return nil }
             DispatchQueue.main.async(execute: actions.pause)
             return nil
         }
@@ -163,17 +187,20 @@ final class HotKeyController {
         }
 
         if matches(settings.mainHotKey, event: event) {
+            guard event.getIntegerValueField(.keyboardEventAutorepeat) == 0 else { return nil }
             rawLog("HotKeyController: main action triggered (keyCombo)")
             DispatchQueue.main.async(execute: actions.main)
             return nil
         }
 
         if matches(settings.caseHotKey, event: event) {
+            guard event.getIntegerValueField(.keyboardEventAutorepeat) == 0 else { return nil }
             DispatchQueue.main.async(execute: actions.letterCase)
             return nil
         }
 
         if matches(settings.transliterationHotKey, event: event) {
+            guard event.getIntegerValueField(.keyboardEventAutorepeat) == 0 else { return nil }
             DispatchQueue.main.async(execute: actions.transliteration)
             return nil
         }
@@ -182,10 +209,10 @@ final class HotKeyController {
         return Unmanaged.passUnretained(event)
     }
 
-    // Відстежуємо натискання і відпускання одиночного Control.
+    // Відстежуємо коротке натискання і відпускання одиночного Control.
     private func handleFlagsChanged(event: CGEvent, settings: PuntoSettings) {
         guard settings.mainHotKey.kind == .singleControl else {
-            singleControlCandidate = false
+            resetSingleControlState()
             return
         }
 
@@ -193,16 +220,28 @@ final class HotKeyController {
         let controlOnly = flags == .maskControl
         let noModifiers = flags.isEmpty
         let keyCode = event.getIntegerValueField(.keyboardEventKeycode)
-        let isControlKey = keyCode == 59 || keyCode == 62
+        let isMatchingControlKey: Bool
+        switch settings.singleControlSide {
+        case .any:
+            isMatchingControlKey = keyCode == 59 || keyCode == 62
+        case .left:
+            isMatchingControlKey = keyCode == 59
+        case .right:
+            isMatchingControlKey = keyCode == 62
+        }
 
-        if controlOnly && isControlKey {
+        if controlOnly && isMatchingControlKey {
             singleControlCandidate = true
+            singleControlDownTime = ProcessInfo.processInfo.systemUptime
         } else if noModifiers && singleControlCandidate && settings.isEnabled {
-            singleControlCandidate = false
-            rawLog("HotKeyController: main action triggered (singleControl)")
-            DispatchQueue.main.async(execute: actions.main)
+            let downTime = singleControlDownTime
+            resetSingleControlState()
+            if let downTime, ProcessInfo.processInfo.systemUptime - downTime <= Self.singleControlMaxTapDuration {
+                rawLog("HotKeyController: main action triggered (singleControl)")
+                DispatchQueue.main.async(execute: actions.main)
+            }
         } else if !controlOnly {
-            singleControlCandidate = false
+            resetSingleControlState()
         }
     }
 
@@ -215,8 +254,7 @@ final class HotKeyController {
         }
 
         // Захист: якщо комбінація не має модифікаторів і не є F-клавішею, не перехоплюємо її
-        let isFunctionKey = (keyCode >= 120 && keyCode <= 122) || (keyCode >= 96 && keyCode <= 101) || (keyCode >= 109 && keyCode <= 111) || keyCode == 103 || keyCode == 118
-        if hotKey.modifiers.isEmpty && !isFunctionKey {
+        if hotKey.modifiers.isEmpty && !HotKey.isFunctionKey(keyCode) {
             return false
         }
 

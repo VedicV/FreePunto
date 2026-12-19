@@ -25,40 +25,39 @@ for (name, size) in icons {
 }
 
 func makeIcon(size: CGFloat) -> NSImage {
-    let image = NSImage(size: NSSize(width: size, height: size))
-    image.lockFocus()
-    defer { image.unlockFocus() }
+    let image = NSImage(size: NSSize(width: size, height: size), flipped: false) { canvas in
+        let scale = size / 1024.0
+        NSGraphicsContext.current?.imageInterpolation = .high
 
-    let scale = size / 1024.0
-    NSGraphicsContext.current?.imageInterpolation = .high
+        NSColor.clear.setFill()
+        canvas.fill()
 
-    let canvas = NSRect(x: 0, y: 0, width: size, height: size)
-    NSColor.clear.setFill()
-    canvas.fill()
+        let outer = canvas.insetBy(dx: 44 * scale, dy: 44 * scale)
+        let radius = 210 * scale
+        let outerPath = NSBezierPath(roundedRect: outer, xRadius: radius, yRadius: radius)
+        NSGraphicsContext.current?.saveGraphicsState()
+        outerPath.addClip()
 
-    let outer = canvas.insetBy(dx: 44 * scale, dy: 44 * scale)
-    let radius = 210 * scale
-    let outerPath = NSBezierPath(roundedRect: outer, xRadius: radius, yRadius: radius)
-    NSGraphicsContext.current?.saveGraphicsState()
-    outerPath.addClip()
+        let background = NSGradient(colors: [
+            NSColor(calibratedRed: 0.08, green: 0.62, blue: 0.72, alpha: 1),
+            NSColor(calibratedRed: 0.13, green: 0.23, blue: 0.48, alpha: 1),
+            NSColor(calibratedRed: 0.43, green: 0.18, blue: 0.62, alpha: 1)
+        ])!
+        background.draw(in: outer, angle: 315)
 
-    let background = NSGradient(colors: [
-        NSColor(calibratedRed: 0.08, green: 0.62, blue: 0.72, alpha: 1),
-        NSColor(calibratedRed: 0.13, green: 0.23, blue: 0.48, alpha: 1),
-        NSColor(calibratedRed: 0.43, green: 0.18, blue: 0.62, alpha: 1)
-    ])!
-    background.draw(in: outer, angle: 315)
+        drawLanguageBand(in: outer, scale: scale)
+        NSGraphicsContext.current?.restoreGraphicsState()
 
-    drawLanguageBand(in: outer, scale: scale)
-    NSGraphicsContext.current?.restoreGraphicsState()
+        NSColor(calibratedWhite: 1, alpha: 0.28).setStroke()
+        outerPath.lineWidth = 10 * scale
+        outerPath.stroke()
 
-    NSColor(calibratedWhite: 1, alpha: 0.28).setStroke()
-    outerPath.lineWidth = 10 * scale
-    outerPath.stroke()
+        drawKeycap(in: outer, scale: scale)
+        drawMonogram(in: outer, scale: scale)
+        drawLanguageDots(in: outer, scale: scale)
 
-    drawKeycap(in: outer, scale: scale)
-    drawMonogram(in: outer, scale: scale)
-    drawLanguageDots(in: outer, scale: scale)
+        return true
+    }
 
     return image
 }
