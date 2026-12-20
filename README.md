@@ -80,10 +80,10 @@ swift test
 swift run FreePunto
 ```
 
-Якщо активні Command Line Tools не містять робочий XCTest, використовуйте Xcode toolchain:
+Тести в `Tests/PuntoCoreTests` використовують Swift Testing і працюють напряму з Command Line Tools без повного Xcode:
 
 ```bash
-DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer swift test
+swift test
 ```
 
 Для збирання локального `.app` bundle:

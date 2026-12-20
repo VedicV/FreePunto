@@ -1,21 +1,21 @@
-import XCTest
+import Testing
 
 @testable import PuntoCore
 
-final class AppEnvironmentClassifierTests: XCTestCase {
-    func testRecognizesVSCodeFamilyBundleIdentifiers() {
-        XCTAssertTrue(AppEnvironmentClassifier.isVSCodeFamily(bundleIdentifier: "com.microsoft.VSCode"))
-        XCTAssertTrue(AppEnvironmentClassifier.isVSCodeFamily(bundleIdentifier: "com.microsoft.VSCodeInsiders"))
-        XCTAssertTrue(AppEnvironmentClassifier.isVSCodeFamily(bundleIdentifier: "com.todesktop.230313mzl4w4u92"))
-        XCTAssertTrue(AppEnvironmentClassifier.isVSCodeFamily(bundleIdentifier: "com.google.antigravity"))
-        XCTAssertTrue(AppEnvironmentClassifier.isVSCodeFamily(bundleIdentifier: "com.google.antigravity-ide"))
-        XCTAssertTrue(AppEnvironmentClassifier.isVSCodeFamily(bundleIdentifier: "com.openai.codex"))
-        XCTAssertEqual(AppEnvironmentClassifier.appKind(bundleIdentifier: "com.openai.codex"), .codeEditor)
-        XCTAssertFalse(AppEnvironmentClassifier.isVSCodeFamily(bundleIdentifier: "com.apple.Terminal"))
+@Suite struct AppEnvironmentClassifierTests {
+    @Test func testRecognizesVSCodeFamilyBundleIdentifiers() {
+        #expect(AppEnvironmentClassifier.isVSCodeFamily(bundleIdentifier: "com.microsoft.VSCode"))
+        #expect(AppEnvironmentClassifier.isVSCodeFamily(bundleIdentifier: "com.microsoft.VSCodeInsiders"))
+        #expect(AppEnvironmentClassifier.isVSCodeFamily(bundleIdentifier: "com.todesktop.230313mzl4w4u92"))
+        #expect(AppEnvironmentClassifier.isVSCodeFamily(bundleIdentifier: "com.google.antigravity"))
+        #expect(AppEnvironmentClassifier.isVSCodeFamily(bundleIdentifier: "com.google.antigravity-ide"))
+        #expect(AppEnvironmentClassifier.isVSCodeFamily(bundleIdentifier: "com.openai.codex"))
+        #expect(AppEnvironmentClassifier.appKind(bundleIdentifier: "com.openai.codex") == .codeEditor)
+        #expect(!AppEnvironmentClassifier.isVSCodeFamily(bundleIdentifier: "com.apple.Terminal"))
     }
 
-    func testDetectsIntegratedTerminalContextInsideVSCodeFamily() {
-        XCTAssertTrue(
+    @Test func testDetectsIntegratedTerminalContextInsideVSCodeFamily() {
+        #expect(
             AppEnvironmentClassifier.isIntegratedTerminal(
                 role: "AXTextArea",
                 title: "Terminal",
@@ -25,7 +25,7 @@ final class AppEnvironmentClassifierTests: XCTestCase {
             )
         )
 
-        XCTAssertTrue(
+        #expect(
             AppEnvironmentClassifier.isIntegratedTerminal(
                 role: "AXTextArea",
                 title: nil,
@@ -35,8 +35,8 @@ final class AppEnvironmentClassifierTests: XCTestCase {
             )
         )
 
-        XCTAssertFalse(
-            AppEnvironmentClassifier.isIntegratedTerminal(
+        #expect(
+            !AppEnvironmentClassifier.isIntegratedTerminal(
                 role: "AXTextArea",
                 title: "Untitled-1",
                 description: nil,
@@ -45,8 +45,8 @@ final class AppEnvironmentClassifierTests: XCTestCase {
             )
         )
 
-        XCTAssertFalse(
-            AppEnvironmentClassifier.isIntegratedTerminal(
+        #expect(
+            !AppEnvironmentClassifier.isIntegratedTerminal(
                 role: "AXTextArea",
                 title: nil,
                 description: nil,
@@ -55,8 +55,8 @@ final class AppEnvironmentClassifierTests: XCTestCase {
             )
         )
 
-        XCTAssertFalse(
-            AppEnvironmentClassifier.isIntegratedTerminal(
+        #expect(
+            !AppEnvironmentClassifier.isIntegratedTerminal(
                 role: nil,
                 title: nil,
                 description: nil,
@@ -66,9 +66,9 @@ final class AppEnvironmentClassifierTests: XCTestCase {
         )
     }
 
-    func testIntegratedTerminalShellNamesStayScopedToElementProperties() {
+    @Test func testIntegratedTerminalShellNamesStayScopedToElementProperties() {
         // Назви оболонок у властивостях елемента мають розпізнаватися
-        XCTAssertTrue(
+        #expect(
             AppEnvironmentClassifier.isIntegratedTerminal(
                 role: nil,
                 title: "zsh",
@@ -77,7 +77,7 @@ final class AppEnvironmentClassifierTests: XCTestCase {
                 value: nil
             )
         )
-        XCTAssertTrue(
+        #expect(
             AppEnvironmentClassifier.isIntegratedTerminal(
                 role: nil,
                 title: nil,
@@ -88,8 +88,8 @@ final class AppEnvironmentClassifierTests: XCTestCase {
         )
 
         // Назви оболонок у назві файлу НЕ мають призводити до хибного детекту терміналу
-        XCTAssertFalse(
-            AppEnvironmentClassifier.isIntegratedTerminal(
+        #expect(
+            !AppEnvironmentClassifier.isIntegratedTerminal(
                 role: "AXTextArea",
                 title: ".zshrc",
                 description: nil,
@@ -97,8 +97,8 @@ final class AppEnvironmentClassifierTests: XCTestCase {
                 value: nil
             )
         )
-        XCTAssertFalse(
-            AppEnvironmentClassifier.isIntegratedTerminal(
+        #expect(
+            !AppEnvironmentClassifier.isIntegratedTerminal(
                 role: "AXTextArea",
                 title: "script.sh",
                 description: nil,
@@ -110,113 +110,113 @@ final class AppEnvironmentClassifierTests: XCTestCase {
 }
 
 extension AppEnvironmentClassifierTests {
-    func testFilenameDoesNotConfirmTerminal() {
+    @Test func testFilenameDoesNotConfirmTerminal() {
         for title in ["terminal.swift", "shell.md", "script.sh", ".zshrc", "/tmp/terminal"] {
-            XCTAssertFalse(AppEnvironmentClassifier.isIntegratedTerminal(
+            #expect(!AppEnvironmentClassifier.isIntegratedTerminal(
                 role: "AXTextArea", title: title, description: nil, identifier: nil, value: nil))
         }
     }
 
-    func testPromptTextNeverConfirmsTerminal() {
+    @Test func testPromptTextNeverConfirmsTerminal() {
         for role in ["AXTextArea", "AXTextField"] {
             for text in ["user@host:~$ command", "❯ ghbdtn", "(venv) root@host:~# ls"] {
-                XCTAssertFalse(AppEnvironmentClassifier.isIntegratedTerminal(
+                #expect(!AppEnvironmentClassifier.isIntegratedTerminal(
                     role: role, title: nil, description: nil, identifier: nil, value: text))
             }
         }
     }
 
-    func testAncestorsRequireLocalIdentityAndRespectEditorBoundary() {
+    @Test func testAncestorsRequireLocalIdentityAndRespectEditorBoundary() {
         typealias Identity = AppEnvironmentClassifier.ElementIdentity
         let terminal = Identity(role: "AXGroup", identifier: "xterm-wrapper")
-        XCTAssertEqual(AppEnvironmentClassifier.classify(bundleIdentifier: "com.google.antigravity",
-            focusedElement: Identity(role: "AXTextArea"), ancestors: [terminal]), .integratedTerminal)
-        XCTAssertEqual(AppEnvironmentClassifier.classify(bundleIdentifier: "com.microsoft.VSCode",
+        #expect(AppEnvironmentClassifier.classify(bundleIdentifier: "com.google.antigravity",
+            focusedElement: Identity(role: "AXTextArea"), ancestors: [terminal]) == .integratedTerminal)
+        #expect(AppEnvironmentClassifier.classify(bundleIdentifier: "com.microsoft.VSCode",
             focusedElement: Identity(role: "AXTextArea", description: "editor document"),
-            ancestors: [terminal]), .codeEditor)
-        XCTAssertEqual(AppEnvironmentClassifier.classify(bundleIdentifier: "com.microsoft.VSCode",
+            ancestors: [terminal]) == .codeEditor)
+        #expect(AppEnvironmentClassifier.classify(bundleIdentifier: "com.microsoft.VSCode",
             focusedElement: Identity(role: "AXTextArea"),
-            ancestors: [Identity(role: "AXWindow", title: "zsh terminal")]), .codeEditor)
-        XCTAssertEqual(AppEnvironmentClassifier.classify(bundleIdentifier: "com.google.antigravity",
+            ancestors: [Identity(role: "AXWindow", title: "zsh terminal")]) == .codeEditor)
+        #expect(AppEnvironmentClassifier.classify(bundleIdentifier: "com.google.antigravity",
             focusedElement: Identity(role: "AXTextArea"),
-            ancestors: [Identity(role: "AXGroup", title: "Agent"), terminal]), .integratedTerminal)
+            ancestors: [Identity(role: "AXGroup", title: "Agent"), terminal]) == .integratedTerminal)
     }
 
-    func testFirefoxRangePolicyAppliesToFamily() {
+    @Test func testFirefoxRangePolicyAppliesToFamily() {
         for bundle in ["org.mozilla.firefox", "org.mozilla.firefoxdeveloperedition",
                        "org.mozilla.nightly", "org.mozilla.firefoxnightly"] {
-            XCTAssertTrue(AppEnvironmentClassifier.isFirefox(bundleIdentifier: bundle))
-            XCTAssertTrue(AppEnvironmentClassifier.isBrowser(bundleIdentifier: bundle))
-            XCTAssertFalse(AppEnvironmentClassifier.supportsAXSelectedTextRange(bundleIdentifier: bundle))
+            #expect(AppEnvironmentClassifier.isFirefox(bundleIdentifier: bundle))
+            #expect(AppEnvironmentClassifier.isBrowser(bundleIdentifier: bundle))
+            #expect(!AppEnvironmentClassifier.supportsAXSelectedTextRange(bundleIdentifier: bundle))
         }
-        XCTAssertTrue(AppEnvironmentClassifier.supportsAXSelectedTextRange(bundleIdentifier: "com.google.Chrome"))
+        #expect(AppEnvironmentClassifier.supportsAXSelectedTextRange(bundleIdentifier: "com.google.Chrome"))
     }
 
-    func testTerminalAndStaticBrowserRemainRoutable() {
-        XCTAssertEqual(AppEnvironmentClassifier.determineReadStrategy(
+    @Test func testTerminalAndStaticBrowserRemainRoutable() {
+        #expect(AppEnvironmentClassifier.determineReadStrategy(
             appKind: .standaloneTerminal, hasAccessibility: true,
-            isEditable: false, isConfirmedGrid: false), .terminalSelectionOrPrompt)
-        XCTAssertEqual(AppEnvironmentClassifier.determineReadStrategy(
+            isEditable: false, isConfirmedGrid: false) == .terminalSelectionOrPrompt)
+        #expect(AppEnvironmentClassifier.determineReadStrategy(
             appKind: .integratedTerminal, hasAccessibility: true,
-            isEditable: true, isConfirmedGrid: false), .terminalSelectionOrPrompt)
-        XCTAssertEqual(AppEnvironmentClassifier.determineReadStrategy(
+            isEditable: true, isConfirmedGrid: false) == .terminalSelectionOrPrompt)
+        #expect(AppEnvironmentClassifier.determineReadStrategy(
             appKind: .browser, hasAccessibility: true,
-            isEditable: false, isConfirmedGrid: false), .browserSelectionCmdC)
+            isEditable: false, isConfirmedGrid: false) == .browserSelectionCmdC)
     }
 
-    func testChromiumFamilyUsesKeyboardSelectionFallback() {
+    @Test func testChromiumFamilyUsesKeyboardSelectionFallback() {
         for bundle in ["com.google.Chrome", "com.google.Chrome.canary", "com.brave.Browser",
                        "com.microsoft.edgemac", "org.chromium.Chromium"] {
-            XCTAssertTrue(AppEnvironmentClassifier.isChromium(bundleIdentifier: bundle))
+            #expect(AppEnvironmentClassifier.isChromium(bundleIdentifier: bundle))
         }
-        XCTAssertFalse(AppEnvironmentClassifier.isChromium(bundleIdentifier: "org.mozilla.firefox"))
+        #expect(!AppEnvironmentClassifier.isChromium(bundleIdentifier: "org.mozilla.firefox"))
     }
 
-    func testMailRouting() {
-        XCTAssertTrue(AppEnvironmentClassifier.isMail(bundleIdentifier: "com.apple.mail"))
-        XCTAssertFalse(AppEnvironmentClassifier.isMail(bundleIdentifier: "com.apple.Safari"))
+    @Test func testMailRouting() {
+        #expect(AppEnvironmentClassifier.isMail(bundleIdentifier: "com.apple.mail"))
+        #expect(!AppEnvironmentClassifier.isMail(bundleIdentifier: "com.apple.Safari"))
     }
 
-    func testTerminalReplacementRequiresAnUnselectedCaretAtTheEndOfThePrompt() {
+    @Test func testTerminalReplacementRequiresAnUnselectedCaretAtTheEndOfThePrompt() {
         let value = "history ghbdtn\n❯ echo ghbdtn"
-        XCTAssertEqual(AppEnvironmentClassifier.terminalEditableSuffix(
+        #expect(AppEnvironmentClassifier.terminalEditableSuffix(
             in: value, selectionLocation: value.utf16.count, selectionLength: 0
-        ), .init(word: "ghbdtn", backspaceCount: 6))
-        XCTAssertNil(AppEnvironmentClassifier.terminalEditableSuffix(in: value, selectionLocation: 8, selectionLength: 6))
-        XCTAssertNil(AppEnvironmentClassifier.terminalEditableSuffix(
+        ) == .init(word: "ghbdtn", backspaceCount: 6))
+        #expect(AppEnvironmentClassifier.terminalEditableSuffix(in: value, selectionLocation: 8, selectionLength: 6) == nil)
+        #expect(AppEnvironmentClassifier.terminalEditableSuffix(
             in: value, selectionLocation: value.utf16.count - 1, selectionLength: 0
-        ))
+        ) == nil)
         for suffix in [" ", "\n", "\u{0301}", "😀"] {
             let ambiguous = value + suffix
-            XCTAssertNil(AppEnvironmentClassifier.terminalEditableSuffix(
+            #expect(AppEnvironmentClassifier.terminalEditableSuffix(
                 in: ambiguous, selectionLocation: ambiguous.utf16.count, selectionLength: 0
-            ))
+            ) == nil)
         }
     }
 
-    func testTerminalPromptTargetCarriesBackspaceCount() {
-        XCTAssertEqual(AppEnvironmentClassifier.terminalPromptTarget(from: "user@mac:~$ ghbdtn"),
-                       .init(word: "ghbdtn", backspaceCount: 6))
-        XCTAssertNil(AppEnvironmentClassifier.terminalPromptTarget(from: "build output"))
+    @Test func testTerminalPromptTargetCarriesBackspaceCount() {
+        #expect(AppEnvironmentClassifier.terminalPromptTarget(from: "user@mac:~$ ghbdtn")
+            == .init(word: "ghbdtn", backspaceCount: 6))
+        #expect(AppEnvironmentClassifier.terminalPromptTarget(from: "build output") == nil)
     }
 
-    func testModernBrowsersAndElectronAccessibility() {
-        XCTAssertTrue(AppEnvironmentClassifier.isChromium(bundleIdentifier: "company.thebrowser.Browser"))
-        XCTAssertTrue(AppEnvironmentClassifier.isChromium(bundleIdentifier: "company.thebrowser.dia"))
-        XCTAssertTrue(AppEnvironmentClassifier.isChromium(bundleIdentifier: "ai.perplexity.comet"))
-        XCTAssertTrue(AppEnvironmentClassifier.isChromium(bundleIdentifier: "com.openai.atlas"))
-        XCTAssertTrue(AppEnvironmentClassifier.isFirefox(bundleIdentifier: "app.zen-browser.zen"))
-        XCTAssertFalse(AppEnvironmentClassifier.supportsAXSelectedTextRange(bundleIdentifier: "app.zen-browser.zen"))
-        XCTAssertTrue(AppEnvironmentClassifier.isVSCodeFamily(bundleIdentifier: "com.exafunction.windsurf"))
-        XCTAssertTrue(AppEnvironmentClassifier.isBrowser(bundleIdentifier: "com.kagi.kagimacOS"))
+    @Test func testModernBrowsersAndElectronAccessibility() {
+        #expect(AppEnvironmentClassifier.isChromium(bundleIdentifier: "company.thebrowser.Browser"))
+        #expect(AppEnvironmentClassifier.isChromium(bundleIdentifier: "company.thebrowser.dia"))
+        #expect(AppEnvironmentClassifier.isChromium(bundleIdentifier: "ai.perplexity.comet"))
+        #expect(AppEnvironmentClassifier.isChromium(bundleIdentifier: "com.openai.atlas"))
+        #expect(AppEnvironmentClassifier.isFirefox(bundleIdentifier: "app.zen-browser.zen"))
+        #expect(!AppEnvironmentClassifier.supportsAXSelectedTextRange(bundleIdentifier: "app.zen-browser.zen"))
+        #expect(AppEnvironmentClassifier.isVSCodeFamily(bundleIdentifier: "com.exafunction.windsurf"))
+        #expect(AppEnvironmentClassifier.isBrowser(bundleIdentifier: "com.kagi.kagimacOS"))
 
         for bundle in ["com.google.Chrome", "company.thebrowser.Browser", "com.microsoft.VSCode",
                        "com.anthropic.claudefordesktop", "com.tinyspeck.slackmacgap",
                        "com.hnc.Discord", "notion.id", "md.obsidian"] {
-            XCTAssertTrue(AppEnvironmentClassifier.needsManualAccessibility(bundleIdentifier: bundle))
+            #expect(AppEnvironmentClassifier.needsManualAccessibility(bundleIdentifier: bundle))
         }
         for bundle in ["com.apple.Safari", "com.apple.mail", "com.apple.Terminal", "org.mozilla.firefox"] {
-            XCTAssertFalse(AppEnvironmentClassifier.needsManualAccessibility(bundleIdentifier: bundle))
+            #expect(!AppEnvironmentClassifier.needsManualAccessibility(bundleIdentifier: bundle))
         }
     }
 }
