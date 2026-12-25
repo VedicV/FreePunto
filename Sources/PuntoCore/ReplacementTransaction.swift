@@ -54,6 +54,47 @@ public enum ReplacementTextContract {
         guard let expectedValue, let actualValue else { return false }
         return expectedValue.utf8.elementsEqual(actualValue.utf8)
     }
+
+    public static func singleReplacementMatches(
+        before: String?,
+        after: String?,
+        original: String,
+        replacement: String
+    ) -> Bool {
+        guard let before, let after, !original.isEmpty,
+              !original.utf8.elementsEqual(replacement.utf8) else { return false }
+        let beforeBytes = Array(before.utf8)
+        let afterBytes = Array(after.utf8)
+        let origBytes = Array(original.utf8)
+        let replBytes = Array(replacement.utf8)
+        guard beforeBytes.count >= origBytes.count,
+              afterBytes.count - beforeBytes.count == replBytes.count - origBytes.count else { return false }
+
+        var prefixLen = 0
+        let minCount = min(beforeBytes.count, afterBytes.count)
+        while prefixLen < minCount && beforeBytes[prefixLen] == afterBytes[prefixLen] {
+            prefixLen += 1
+        }
+
+        var suffixLen = 0
+        let maxSuffix = minCount - prefixLen
+        while suffixLen < maxSuffix
+                && beforeBytes[beforeBytes.count - 1 - suffixLen] == afterBytes[afterBytes.count - 1 - suffixLen] {
+            suffixLen += 1
+        }
+
+        let minPos = max(0, beforeBytes.count - suffixLen - origBytes.count)
+        let maxPos = min(prefixLen, beforeBytes.count - origBytes.count)
+        guard minPos <= maxPos else { return false }
+
+        for pos in minPos...maxPos {
+            if beforeBytes[pos ..< pos + origBytes.count].elementsEqual(origBytes)
+                && afterBytes[pos ..< pos + replBytes.count].elementsEqual(replBytes) {
+                return true
+            }
+        }
+        return false
+    }
 }
 
 /// Знімок clipboard може відновити лише ту версію, якою володіє поточна операція.

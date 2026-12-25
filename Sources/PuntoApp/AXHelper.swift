@@ -10,6 +10,13 @@ enum AXHelper {
         AXUIElementSetMessagingTimeout(element, messagingTimeoutSeconds)
     }
 
+    static func enableManualAccessibility(for pid: pid_t) {
+        let appElement = AXUIElementCreateApplication(pid)
+        configureTimeout(appElement)
+        AXUIElementSetAttributeValue(appElement, "AXManualAccessibility" as CFString, kCFBooleanTrue)
+        AXUIElementSetAttributeValue(appElement, "AXEnhancedUserInterface" as CFString, kCFBooleanTrue)
+    }
+
     static func frontmostAppInfo() -> (pid: pid_t, bundle: String?)? {
         let lookup = { () -> (pid: pid_t, bundle: String?)? in
             guard let app = NSWorkspace.shared.frontmostApplication else { return nil }
@@ -45,7 +52,21 @@ enum AXHelper {
             [],
             &valuesRef
         )
-        guard error == .success, let values = valuesRef else { return [:] }
+        if error != .success || valuesRef == nil {
+            if error == .invalidUIElement || error == .cannotComplete {
+                return [:]
+            }
+            var fallback: [String: Any] = [:]
+            fallback.reserveCapacity(names.count)
+            for name in names {
+                var value: CFTypeRef?
+                if AXUIElementCopyAttributeValue(element, name as CFString, &value) == .success, let value {
+                    fallback[name] = value
+                }
+            }
+            return fallback
+        }
+        guard let values = valuesRef else { return [:] }
         let count = min(names.count, CFArrayGetCount(values))
         var result: [String: Any] = [:]
         result.reserveCapacity(count)

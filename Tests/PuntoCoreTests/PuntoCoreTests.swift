@@ -384,4 +384,31 @@ import Testing
         let expected = String(repeating: "Щастя, Прівет, Йо, Ї, Є! ", count: 65)
         #expect(Transliterator.transliterate(longInput, targetLanguage: .ukrainian).replacementText == expected)
     }
+
+    @Test func testSingleReplacementMatches() {
+        #expect(ReplacementTextContract.singleReplacementMatches(
+            before: "say ghbdtn now", after: "say привет now", original: "ghbdtn", replacement: "привет"))
+        #expect(ReplacementTextContract.singleReplacementMatches(
+            before: "ghbdtn now", after: "привет now", original: "ghbdtn", replacement: "привет"))
+        #expect(ReplacementTextContract.singleReplacementMatches(
+            before: "say ghbdtn", after: "say привет", original: "ghbdtn", replacement: "привет"))
+        #expect(ReplacementTextContract.singleReplacementMatches(
+            before: "foo ghbdtn ", after: "foo привет ", original: "ghbdtn ", replacement: "привет "))
+        #expect(ReplacementTextContract.singleReplacementMatches(
+            before: "aaab", after: "aaac", original: "ab", replacement: "ac"))
+        #expect(ReplacementTextContract.singleReplacementMatches(
+            before: "😀 ghbdtn мир", after: "😀 привет мир", original: "ghbdtn", replacement: "привет"))
+        #expect(!ReplacementTextContract.singleReplacementMatches(
+            before: "say ghbdtn now", after: "say ghbdtn now", original: "ghbdtn", replacement: "привет"))
+        #expect(!ReplacementTextContract.singleReplacementMatches(
+            before: "say ghbdtn now", after: "say привет BROKEN", original: "ghbdtn", replacement: "привет"))
+        #expect(!ReplacementTextContract.singleReplacementMatches(
+            before: "hello world", after: "unrelated text", original: "hello", replacement: "привет"))
+        #expect(!ReplacementTextContract.singleReplacementMatches(
+            before: nil, after: "привет", original: "ghbdtn", replacement: "привет"))
+        #expect(!ReplacementTextContract.singleReplacementMatches(
+            before: "ghbdtn", after: nil, original: "ghbdtn", replacement: "привет"))
+        #expect(!ReplacementTextContract.singleReplacementMatches(
+            before: "ghbdtn", after: "ghbdtn", original: "ghbdtn", replacement: "ghbdtn"))
+    }
 }

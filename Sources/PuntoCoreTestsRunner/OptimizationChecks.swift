@@ -103,4 +103,25 @@ func runOptimizationChecks() {
         assertEqual(AppEnvironmentClassifier.needsManualAccessibility(bundleIdentifier: bundle), false,
                     "needsManualAccessibility false for \(bundle)")
     }
+
+    for bundle in ["com.anthropic.claudefordesktop", "com.tinyspeck.slackmacgap",
+                   "com.hnc.Discord", "notion.id", "md.obsidian"] {
+        assertEqual(AppEnvironmentClassifier.isElectronApp(bundleIdentifier: bundle), true,
+                    "isElectronApp true for \(bundle)")
+        assertEqual(AppEnvironmentClassifier.usesUnstableWebAX(bundleIdentifier: bundle), true,
+                    "usesUnstableWebAX true for \(bundle)")
+    }
+    for bundle in ["com.openai.codex", "com.microsoft.VSCode", "com.google.Chrome",
+                   "org.mozilla.firefox", "com.apple.mail"] {
+        assertEqual(AppEnvironmentClassifier.isElectronApp(bundleIdentifier: bundle), false,
+                    "isElectronApp false for \(bundle)")
+        assertEqual(AppEnvironmentClassifier.usesUnstableWebAX(bundleIdentifier: bundle), true,
+                    "usesUnstableWebAX true for \(bundle)")
+    }
+    for bundle in ["com.apple.TextEdit", "com.apple.Terminal", "com.apple.Safari"] {
+        assertEqual(AppEnvironmentClassifier.isElectronApp(bundleIdentifier: bundle), false,
+                    "isElectronApp false for \(bundle)")
+        assertEqual(AppEnvironmentClassifier.usesUnstableWebAX(bundleIdentifier: bundle), false,
+                    "usesUnstableWebAX false for \(bundle)")
+    }
 }

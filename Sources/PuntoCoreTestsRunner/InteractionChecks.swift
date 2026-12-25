@@ -87,6 +87,43 @@ func runInteractionChecks() {
     assertEqual(ReplacementTextContract.verified(expectedValue: "new", actualValue: "unrelated new text"), false,
                 "Grid substring match cannot prove exact cell content")
 
+    assertEqual(ReplacementTextContract.singleReplacementMatches(
+        before: "say ghbdtn now", after: "say привет now", original: "ghbdtn", replacement: "привет"), true,
+                "Single replacement match in middle succeeds")
+    assertEqual(ReplacementTextContract.singleReplacementMatches(
+        before: "ghbdtn now", after: "привет now", original: "ghbdtn", replacement: "привет"), true,
+                "Single replacement match at start succeeds")
+    assertEqual(ReplacementTextContract.singleReplacementMatches(
+        before: "say ghbdtn", after: "say привет", original: "ghbdtn", replacement: "привет"), true,
+                "Single replacement match at end succeeds")
+    assertEqual(ReplacementTextContract.singleReplacementMatches(
+        before: "foo ghbdtn ", after: "foo привет ", original: "ghbdtn ", replacement: "привет "), true,
+                "Single replacement match with shared trailing space succeeds")
+    assertEqual(ReplacementTextContract.singleReplacementMatches(
+        before: "aaab", after: "aaac", original: "ab", replacement: "ac"), true,
+                "Single replacement match with shared prefix succeeds")
+    assertEqual(ReplacementTextContract.singleReplacementMatches(
+        before: "😀 ghbdtn мир", after: "😀 привет мир", original: "ghbdtn", replacement: "привет"), true,
+                "Single replacement match handles emoji and Cyrillic UTF-8")
+    assertEqual(ReplacementTextContract.singleReplacementMatches(
+        before: "say ghbdtn now", after: "say ghbdtn now", original: "ghbdtn", replacement: "привет"), false,
+                "Unchanged text rejected by single replacement match")
+    assertEqual(ReplacementTextContract.singleReplacementMatches(
+        before: "say ghbdtn now", after: "say привет BROKEN", original: "ghbdtn", replacement: "привет"), false,
+                "Broken neighbor rejected by single replacement match")
+    assertEqual(ReplacementTextContract.singleReplacementMatches(
+        before: "hello world", after: "unrelated text", original: "hello", replacement: "привет"), false,
+                "Unrelated text rejected by single replacement match")
+    assertEqual(ReplacementTextContract.singleReplacementMatches(
+        before: nil, after: "привет", original: "ghbdtn", replacement: "привет"), false,
+                "Nil before rejected by single replacement match")
+    assertEqual(ReplacementTextContract.singleReplacementMatches(
+        before: "ghbdtn", after: nil, original: "ghbdtn", replacement: "привет"), false,
+                "Nil after rejected by single replacement match")
+    assertEqual(ReplacementTextContract.singleReplacementMatches(
+        before: "ghbdtn", after: "ghbdtn", original: "ghbdtn", replacement: "ghbdtn"), false,
+                "Identical original and replacement rejected by single replacement match")
+
     var ownership = ClipboardOwnership()
     assertEqual(ownership.canRestore(currentChangeCount: 3), false, "Unowned clipboard never restored")
     ownership.recordOwnedWrite(changeCount: 4)

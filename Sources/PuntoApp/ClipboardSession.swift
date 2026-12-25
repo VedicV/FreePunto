@@ -12,15 +12,27 @@ final class ClipboardSession {
     init?(pasteboard: NSPasteboard) {
         if #available(macOS 15.4, *), pasteboard.accessBehavior == .alwaysDeny { return nil }
         let revision = pasteboard.changeCount
-        guard let items = pasteboard.pasteboardItems else { return nil }
+        let items: [NSPasteboardItem]
+        if let existingItems = pasteboard.pasteboardItems {
+            items = existingItems
+        } else if pasteboard.types?.isEmpty != false {
+            items = []
+        } else {
+            return nil
+        }
         var snapshot: [[NSPasteboard.PasteboardType: Data]] = []
         snapshot.reserveCapacity(items.count)
         for item in items {
             let types = item.types
+            if types.isEmpty {
+                continue
+            }
             var representations: [NSPasteboard.PasteboardType: Data] = [:]
             representations.reserveCapacity(types.count)
             for type in types {
                 if let data = item.data(forType: type) {
+                    representations[type] = data
+                } else if items.count == 1, let data = pasteboard.data(forType: type) {
                     representations[type] = data
                 }
             }
@@ -28,7 +40,6 @@ final class ClipboardSession {
             if !types.isEmpty && representations.isEmpty {
                 return nil
             }
-            guard !representations.isEmpty else { return nil }
             snapshot.append(representations)
         }
         guard pasteboard.changeCount == revision else { return nil }
@@ -46,9 +57,12 @@ final class ClipboardSession {
               item.setString("", forType: NSPasteboard.PasteboardType("org.nspasteboard.ConcealedType")),
               pasteboard.changeCount == snapshotChangeCount else { return false }
         let revision = pasteboard.prepareForNewContents(with: .currentHostOnly)
-        guard revision != snapshotChangeCount else { return false }
-        ownership.recordOwnedWrite(changeCount: revision)
-        return pasteboard.changeCount == revision && pasteboard.writeObjects([item]) && isOwned
+        guard revision != snapshotChangeCount, pasteboard.changeCount == revision else { return false }
+        guard pasteboard.writeObjects([item]) else { return false }
+        let afterWrite = pasteboard.changeCount
+        guard afterWrite == revision || afterWrite == revision + 1 else { return false }
+        ownership.recordOwnedWrite(changeCount: afterWrite)
+        return isOwned
     }
 
     func adoptVerifiedCopy(changeCount: Int) {

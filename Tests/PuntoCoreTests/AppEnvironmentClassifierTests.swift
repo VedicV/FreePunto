@@ -219,4 +219,21 @@ extension AppEnvironmentClassifierTests {
             #expect(!AppEnvironmentClassifier.needsManualAccessibility(bundleIdentifier: bundle))
         }
     }
+
+    @Test func testElectronAndUnstableWebAXClassification() {
+        for bundle in ["com.anthropic.claudefordesktop", "com.tinyspeck.slackmacgap",
+                       "com.hnc.Discord", "notion.id", "md.obsidian"] {
+            #expect(AppEnvironmentClassifier.isElectronApp(bundleIdentifier: bundle))
+            #expect(AppEnvironmentClassifier.usesUnstableWebAX(bundleIdentifier: bundle))
+        }
+        for bundle in ["com.openai.codex", "com.microsoft.VSCode", "com.google.Chrome",
+                       "org.mozilla.firefox", "com.apple.mail"] {
+            #expect(!AppEnvironmentClassifier.isElectronApp(bundleIdentifier: bundle))
+            #expect(AppEnvironmentClassifier.usesUnstableWebAX(bundleIdentifier: bundle))
+        }
+        for bundle in ["com.apple.TextEdit", "com.apple.Terminal", "com.apple.Safari"] {
+            #expect(!AppEnvironmentClassifier.isElectronApp(bundleIdentifier: bundle))
+            #expect(!AppEnvironmentClassifier.usesUnstableWebAX(bundleIdentifier: bundle))
+        }
+    }
 }

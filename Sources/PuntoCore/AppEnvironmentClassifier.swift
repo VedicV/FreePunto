@@ -271,6 +271,21 @@ public enum AppEnvironmentClassifier {
         "org.chromium.Chromium",
     ]
 
+    // * -- Перевірка, чи є застосунок відомим Electron-застосунком поза сімейством VS Code --
+    public static func isElectronApp(bundleIdentifier: String?) -> Bool {
+        guard let bundleIdentifier else { return false }
+        return electronAccessibilityBundleIdentifiers.contains(bundleIdentifier)
+    }
+
+    // * -- Застосунки з нестабільним або частковим web/Electron Accessibility AX-деревом --
+    public static func usesUnstableWebAX(bundleIdentifier: String?) -> Bool {
+        isFirefox(bundleIdentifier: bundleIdentifier)
+            || isChromium(bundleIdentifier: bundleIdentifier)
+            || isVSCodeFamily(bundleIdentifier: bundleIdentifier)
+            || isMail(bundleIdentifier: bundleIdentifier)
+            || isElectronApp(bundleIdentifier: bundleIdentifier)
+    }
+
     // * -- Перевірка, чи потребує застосунок AXManualAccessibility / AXEnhancedUserInterface --
     public static func needsManualAccessibility(bundleIdentifier: String?) -> Bool {
         guard let bundleIdentifier else { return false }

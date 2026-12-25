@@ -66,11 +66,74 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard !enabledManualAXPids.contains(pid) else { return }
         enabledManualAXPids.insert(pid)
         commandQueue.async {
-            let appElement = AXUIElementCreateApplication(pid)
-            AXHelper.configureTimeout(appElement)
-            AXUIElementSetAttributeValue(appElement, "AXManualAccessibility" as CFString, kCFBooleanTrue)
-            AXUIElementSetAttributeValue(appElement, "AXEnhancedUserInterface" as CFString, kCFBooleanTrue)
+            AXHelper.enableManualAccessibility(for: pid)
         }
+    }
+
+    private func resolveFocus(
+        pid: pid_t?,
+        bundleID: String?,
+        hasAX: Bool,
+        capturedInteraction: UInt64
+    ) -> (pid: pid_t, bundle: String?, window: AXUIElement, element: AXUIElement)? {
+        guard hasAX, let pid else { return nil }
+        var didEnableAX = false
+        let needsAX = AppEnvironmentClassifier.needsManualAccessibility(bundleIdentifier: bundleID)
+        let shouldPreEnable: Bool = DispatchQueue.main.sync {
+            if needsAX, !self.enabledManualAXPids.contains(pid) {
+                self.enabledManualAXPids.insert(pid)
+                return true
+            }
+            return false
+        }
+        if shouldPreEnable {
+            AXHelper.enableManualAccessibility(for: pid)
+            didEnableAX = true
+        }
+
+        let bareContainerRoles: Set<String> = [kAXWindowRole, "AXWebArea", kAXScrollAreaRole, kAXUnknownRole]
+        func isBareContainer(_ focus: (pid: pid_t, bundle: String?, window: AXUIElement, element: AXUIElement)?) -> Bool {
+            guard let focus, focus.pid == pid else { return true }
+            let role = AXHelper.stringAttribute(kAXRoleAttribute, from: focus.element) ?? kAXUnknownRole
+            guard bareContainerRoles.contains(role) else { return false }
+            if AXHelper.boolAttribute("AXEditable", from: focus.element) == true { return false }
+            if role == "AXWebArea" && AXHelper.isSettable("AXSelectedTextMarkerRange", focus.element) { return false }
+            return true
+        }
+
+        var focus = AXHelper.currentFocus()
+        if focus != nil && focus?.pid != pid {
+            focus = nil
+        }
+        if !isBareContainer(focus) {
+            return focus
+        }
+
+        if !didEnableAX {
+            let inserted: Bool = DispatchQueue.main.sync {
+                self.enabledManualAXPids.insert(pid).inserted
+            }
+            if inserted {
+                AXHelper.enableManualAccessibility(for: pid)
+            }
+        }
+
+        let deadline = ProcessInfo.processInfo.systemUptime + 0.12
+        var bestFocus = focus
+        while ProcessInfo.processInfo.systemUptime < deadline {
+            let stillCurrent: Bool = DispatchQueue.main.sync {
+                self.interactionGeneration == capturedInteraction && self.state.settings.isEnabled
+            }
+            guard stillCurrent else { return nil }
+            Thread.sleep(forTimeInterval: 0.02)
+            let candidate = AXHelper.currentFocus()
+            guard let candidate, candidate.pid == pid else { continue }
+            if !isBareContainer(candidate) {
+                return candidate
+            }
+            bestFocus = candidate
+        }
+        return bestFocus
     }
 
     // * -- Запуск застосунку і підключення системних обробників --
@@ -444,55 +507,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         rawLog("[AppDelegate] performTextCommand ENTRY, enabled=\(state.settings.isEnabled)")
 
-        // Захоплюємо bundleIdentifier, accessibility і фокусований елемент на головному потоці.
+        // Захоплюємо метадані активного застосунку без блокуючого AX IPC на головному потоці.
         let frontmostApp = NSWorkspace.shared.frontmostApplication
+        let pid = frontmostApp?.processIdentifier
         let bundleID = frontmostApp?.bundleIdentifier
         let hasAX = Diagnostics.accessibilityTrusted(prompt: false)
-        let focusedEl: AXUIElement? = {
-            guard hasAX, let app = frontmostApp else { return nil }
-            let pid = app.processIdentifier
-            let appElement = AXUIElementCreateApplication(pid)
-            AXHelper.configureTimeout(appElement)
-
-            // Вмикаємо доступність для Chromium/Electron один раз на PID (fallback якщо ще не прогріто).
-            if AppEnvironmentClassifier.needsManualAccessibility(bundleIdentifier: bundleID),
-               !enabledManualAXPids.contains(pid) {
-                enabledManualAXPids.insert(pid)
-                AXUIElementSetAttributeValue(appElement, "AXManualAccessibility" as CFString, kCFBooleanTrue)
-                AXUIElementSetAttributeValue(appElement, "AXEnhancedUserInterface" as CFString, kCFBooleanTrue)
-            }
-
-            var focusedValue: CFTypeRef?
-            var result = AXUIElementCopyAttributeValue(appElement, kAXFocusedUIElementAttribute as CFString, &focusedValue)
-
-            // Fallback 1: фокусований елемент активного вікна (обхід -25211 у Chromium/Electron)
-            if result != .success {
-                var windowValue: CFTypeRef?
-                if AXUIElementCopyAttributeValue(appElement, kAXFocusedWindowAttribute as CFString, &windowValue) == .success,
-                   let win = windowValue, CFGetTypeID(win) == AXUIElementGetTypeID() {
-                    let windowElement = win as! AXUIElement
-                    AXHelper.configureTimeout(windowElement)
-                    result = AXUIElementCopyAttributeValue(windowElement, kAXFocusedUIElementAttribute as CFString, &focusedValue)
-                }
-            }
-
-            // Fallback 2: глобальний systemWide елемент
-            if result != .success {
-                let sys = AXUIElementCreateSystemWide()
-                AXHelper.configureTimeout(sys)
-                result = AXUIElementCopyAttributeValue(sys, kAXFocusedUIElementAttribute as CFString, &focusedValue)
-            }
-
-            if result == .success, let focusedValue, CFGetTypeID(focusedValue) == AXUIElementGetTypeID() {
-                let element = focusedValue as! AXUIElement
-                AXHelper.configureTimeout(element)
-                return element
-            }
-
-            rawLog("performTextCommand: focusedEl=no, AX error=\(result.rawValue)")
-            return nil
-        }()
-        rawLog("performTextCommand: focusedEl=\(focusedEl != nil ? "yes" : "no")")
 
         commandQueue.async { [weak self] in
             guard let self else { return }
@@ -513,11 +532,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     }
                 }
             }
+            let focus = self.resolveFocus(
+                pid: pid,
+                bundleID: bundleID,
+                hasAX: hasAX,
+                capturedInteraction: capturedInteraction
+            )
+            rawLog("performTextCommand: focusedEl=\(focus != nil ? "yes" : "no")")
             guard DispatchQueue.main.sync(execute: {
-                guard self.interactionGeneration == capturedInteraction && self.state.settings.isEnabled else { return false }
-                return self.textIO.beginCommand(bundleIdentifier: bundleID, focusedElement: focusedEl)
+                self.interactionGeneration == capturedInteraction && self.state.settings.isEnabled
             }),
-                  let target = self.textIO.readTarget(bundleIdentifier: bundleID, hasAccessibility: hasAX, focusedElement: focusedEl),
+                  self.textIO.beginCommand(bundleIdentifier: bundleID, focus: focus),
+                  DispatchQueue.main.sync(execute: {
+                      self.interactionGeneration == capturedInteraction && self.state.settings.isEnabled
+                  }),
+                  let target = self.textIO.readTarget(bundleIdentifier: bundleID, hasAccessibility: hasAX, focusedElement: focus?.element),
                   let identity = self.textIO.currentTargetIdentity,
                   self.textIO.isTargetCurrent(target) else {
                 let status = hasAX ? self.textIO.commandFailure ?? .noReliableTarget : .accessibilityUnavailable
