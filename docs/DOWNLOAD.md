@@ -9,7 +9,7 @@
 ## Встановлення
 
 1. Завантажте DMG.
-2. Відкрийте `FreePunto-0.3.0.dmg`.
+2. Відкрийте `FreePunto-0.4.0.dmg`.
 3. Перетягніть `FreePunto.app` до `Applications`.
 4. Запустіть FreePunto з `Applications`.
 
@@ -67,5 +67,5 @@ open /Applications/FreePunto.app
 Після збирання файл буде тут:
 
 ```text
-dist/FreePunto-0.3.0.dmg
+dist/FreePunto-0.4.0.dmg
 ```

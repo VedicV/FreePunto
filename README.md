@@ -97,7 +97,7 @@ open dist/FreePunto.app
 
 ```bash
 ./scripts/build_dmg.sh
-open dist/FreePunto-0.3.0.dmg
+open dist/FreePunto-0.4.0.dmg
 ```
 
 Для глобальних гарячих клавіш, читання і заміни тексту macOS може вимагати дозволи Accessibility та Input Monitoring.

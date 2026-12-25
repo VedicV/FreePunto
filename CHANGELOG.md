@@ -1,5 +1,26 @@
 # Changelog
 
+## v0.4.0
+
+- **Підтримка Codex, Apple Mail, сучасних браузерів та Electron-застосунків**:
+  - Додано підтримку OpenAI Codex (`com.openai.codex`), Apple Mail (`com.apple.mail`), Windsurf (`com.exafunction.windsurf`), а також сучасних браузерів Arc, Dia, Comet, Atlas, Zen і Orion.
+  - Додано прогрів `AXManualAccessibility` та адаптерну підтримку для Electron-застосунків (Claude Desktop, Slack, Discord, Notion, Obsidian) через `isElectronApp` і `usesUnstableWebAX`.
+  - Розширено розпізнавання веб-редакторів у `isEditable` (`ProseMirror`, `TipTap`, `CodeMirror`, `Lexical`, `Slate`, `Quill`, `DraftEditor`) із перевіркою батьківських елементів.
+- **Надійна заміна тексту з першої спроби (Codex, Electron, браузери)**:
+  - Вимкнено перевірку нестабільного `AXSelectedTextRange` перед вставкою для web/Electron/IDE-середовищ (`usesUnstableWebAX`).
+  - Додано точну UTF-8 перевірку одиничної заміни `ReplacementTextContract.singleReplacementMatches` та settle-підтвердження (150 мс) для полів із порожнім або `nil` `AXValue` після `Cmd+V`.
+  - Повернуто мінімальне утримання транзитного буфера обміну 150 мс після `Cmd+V`, коли результат ще не підтверджено текстом, щоб цільовий застосунок гарантовано встиг прочитати вставлений текст.
+  - Посилено `ClipboardSession`: коректна робота з порожнім буфером та порожніми елементами, fallback через `pasteboard.data(forType:)`, перевірка буфера до відправлення `Option+Shift+Left` і допуск інкременту `changeCount` під час `writeObjects`.
+  - Покращено еквівалентність фокусного AX-елемента (`isEquivalentFocusElement`) у Blink/Electron, перенесено пошук фокуса (`resolveFocus`) поза головний потік із повторним прогрівом `AXManualAccessibility` та опитуванням до 120 мс.
+  - Додано надійне схлопування виділення у `restoreReadSelection` та переведено синтетичні події клавіатури на `CGEventSource(stateID: .privateState)` із розділенням `preMainGuard` і `mainGuard`.
+- **Адаптація під нові версії macOS (15.4+ / 26 / 27)**:
+  - Винесено потокобезпечний `AXHelper` із таймаутом IPC 0,8 с і поатрибутним fallback у `copyMultipleAttributes`.
+  - Додано відображення статусу доступу до буфера обміну (`NSPasteboard.accessBehavior`) у вікні дозволів та перевірку `CGPreflightPostEventAccess`.
+  - Синхронізовано стан автозапуску з `SMAppService`, додано адаптивний таймер перевірки дозволів, чергу одного повтору команди розкладки та скидання контексту при блокуванні екрана чи переході в сон.
+- **Тести та CI**:
+  - Переведено `Tests/PuntoCoreTests` на Swift Testing — тепер `swift test` працює напряму на Command Line Tools без повного Xcode.
+  - Розширено автономні тести `PuntoCoreTestsRunner` та оновлено GitHub Actions для збірки, тестів і перевірки zsh-інтеграції.
+
 ## v0.3.0
 
 - **Підтримка чату та полів вводу в Antigravity IDE та VS Code**:

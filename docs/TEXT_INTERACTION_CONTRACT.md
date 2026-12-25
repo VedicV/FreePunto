@@ -1,6 +1,6 @@
 # Чинний контракт взаємодії з текстом
 
-Оновлено: 2026-09-07 (Версія 0.3.0). Цей документ визначає поведінку поточного коду і є єдиним чинним технічним контрактом взаємодії з текстом.
+Оновлено: 2026-12-25 (Версія 0.4.0). Цей документ визначає поведінку поточного коду і є єдиним чинним технічним контрактом взаємодії з текстом.
 
 ## Мета та область підтримки
 
@@ -37,8 +37,9 @@ FreePunto читає текст за явною командою. Область
 | Поверхня | Поточна поведінка |
 | --- | --- |
 | Нативне editable поле | Читання перевіреного AX selection/range, один AX-запис або paste за точним виділенням |
-| IDE editor/search/chat | У підтвердженому редагованому полі читається виділення або виділяється слово. Після вставки перевіряється текст. Якщо AX повертає тільки локальний зріз і результат лишається невідомим, наступна команда звіряє свіже читання з очікуваним текстом |
-| Chrome та Chromium | На вебсторінці при явному виділенні читається `Cmd+C`. Без виділення в редагованих полях застосовується `selectAndCopyWord`. Усунено повторне копіювання у `prepare`, а перевірка `snapshotIsFresh` не залежить від нестабільного DOM `AXSelectedTextRange`. Синтетичні події надсилаються з паузою 20 мс |
+| IDE editor/search/chat (включно з Codex) | У підтвердженому редагованому полі читається явне виділення (за `AXSelectedTextRange` або `AXSelectedText`) або виділяється слово. Перевірка нестабільного `AXSelectedTextRange` перед вставкою вимкнена. Після `Cmd+V` результат звіряється за очікуваним `AXValue`, точною одиничною UTF-8 заміною (`singleReplacementMatches`), виділеним текстом або settle-підтвердженням (150 мс) для полів із порожнім/`nil` `AXValue` |
+| Electron-застосунки та Apple Mail | Для `com.anthropic.claudefordesktop`, `com.tinyspeck.slackmacgap`, `com.hnc.Discord`, `notion.id`, `md.obsidian` і `com.apple.mail` застосовується шлях `usesUnstableWebAX`: автоматичне ввімкнення `AXManualAccessibility`, `Cmd+C` / клавіатурний fallback без залежності від нестабільного `AXSelectedTextRange`, утримання транзитного буфера щонайменше 150 мс при непідтвердженому текстом `Cmd+V` |
+| Chrome та інші Chromium | На вебсторінці при явному виділенні читається `Cmd+C`. Без виділення в редагованих полях (включно з `ProseMirror`, `TipTap`, `CodeMirror`, `Lexical`, `Slate`, `Quill`, `DraftEditor`) застосовується `selectAndCopyWord`. Перевірка `snapshotIsFresh` і `selectionAndValueMatch` не залежить від нестабільного DOM `AXSelectedTextRange`. Синтетичні події надсилаються через `.privateState` з паузою 20 мс |
 | Firefox release/developer/nightly | `Cmd+C` та збережене виділення; `AXSelectedTextRange` не використовується. Без виділення клавіатурний fallback дозволений для editable поля навіть тоді, коли обидва AX-атрибути виділення дорівнюють `nil` |
 | Клавіатурний fallback | `Option+Shift+Left` виділяє одиницю за правилами macOS; перетворюється саме скопійоване виділення. Межі пунктуації можуть відрізнятися від AX scanner |
 | Browser grid | Для розпізнаної комірки використовується F2. Редактор повинен належати комірці й містити точний вихідний текст. Після підтвердженої заміни весь результат виділяється для повтору |
@@ -57,13 +58,12 @@ FreePunto зчитує всі формати поточного вмісту д�
 
 ## Перевірки та незавершена робота
 
-Перевірено в загальній збірці 2026-09-07:
+Перевірено у версії 0.4.0 (2026-12-25):
 
-- `swift build -c release --scratch-path .build` — успішно.
-- `PuntoCoreTestsRunner` перевіряє маршрутизацію, безпечну ціль у терміналі, engine tokens, UTF-16 та право на відновлення буфера. Перевірки конкретних системних розкладок запускаються окремо через `PUNTO_TEST_SYSTEM_LAYOUTS=1`.
-- `python3 integrations/zsh/test_integration.py .build/release/punto-transform` — subprocess/PTY-перевірки загальної збірки пройшли успішно без запуску набраних shell-команд.
-- Додатковий тимчасовий harness для XCTest цього разу не запускався; канонічною автономною перевіркою лишається `PuntoCoreTestsRunner`.
-- `swift test` у локальних Command Line Tools зупинився на `no such module 'XCTest'`. Справжнє виконання XCTest вимагає повного Xcode.
+- `swift build -c release` — успішно.
+- `swift test` — усі тести Swift Testing у `Tests/PuntoCoreTests` проходять напряму на Command Line Tools без повного Xcode.
+- `PuntoCoreTestsRunner` перевіряє маршрутизацію, безпечну ціль у терміналі, engine tokens, UTF-16/UTF-8 контракти (`singleReplacementMatches`), класифікацію Electron/unstable-web AX і право на відновлення буфера. Перевірки конкретних системних розкладок запускаються окремо через `PUNTO_TEST_SYSTEM_LAYOUTS=1`.
+- `python3 integrations/zsh/test_integration.py` — subprocess/PTY-перевірки пройшли успішно без запуску набраних shell-команд.
 
 Лог запущеної до цих змін тестової версії підтвердив Antigravity `com.google.antigravity-ide`, `AXTextArea`, `Message input`: `Cmd+V` надсилався, але стара загальна перевірка відкидала результат через локальний `AXValue` Monaco. Живі вікна Terminal/Chrome/VS Code/Antigravity з новим бінарником ще не перевірялися. Встановлений `.app`, shell-конфігурація користувача та TCC у цій роботі не змінювалися. Перед випуском потрібна матриця ручного тестування з [MANUAL_TEXT_INTERACTION_QA.md](MANUAL_TEXT_INTERACTION_QA.md), з окремими статусами PASS/FAIL/UNSUPPORTED/NOT TESTED.
 
