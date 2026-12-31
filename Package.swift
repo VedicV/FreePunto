@@ -31,6 +31,7 @@ let package = Package(
             dependencies: ["PuntoCore"],
             path: "Sources/PuntoCoreTestsRunner"
         ),
+        .testTarget(name: "PuntoAppTests", dependencies: ["FreePunto"]),
         .testTarget(
             name: "PuntoCoreTests",
             dependencies: ["PuntoCore"]

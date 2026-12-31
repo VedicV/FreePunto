@@ -77,7 +77,8 @@ public enum ReplacementTextContract {
         }
 
         var suffixLen = 0
-        let maxSuffix = minCount - prefixLen
+        // Спільний префікс може перекривати суфікс, наприклад ab → abb.
+        let maxSuffix = beforeBytes.count - origBytes.count
         while suffixLen < maxSuffix
                 && beforeBytes[beforeBytes.count - 1 - suffixLen] == afterBytes[afterBytes.count - 1 - suffixLen] {
             suffixLen += 1

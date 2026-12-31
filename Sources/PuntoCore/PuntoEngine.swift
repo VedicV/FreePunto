@@ -15,14 +15,23 @@ public struct PreparedLayoutConversion: Sendable {
 public final class PuntoEngine: @unchecked Sendable {
     // Зберігає останній крок, щоб повторне натискання йшло тим самим циклом мов.
     private struct LayoutContext {
-        var targetIdentity: String?
-        var originalText: String
-        var textAfterConversion: String
-        var originalLanguage: PuntoLanguage
-        var currentLanguage: PuntoLanguage
-        var cycle: [PuntoLanguage]
-        var switchingMode: SwitchingMode
-        var enabledLanguages: [PuntoLanguage]
+        let targetIdentity: String?
+        let enabledLanguages: [PuntoLanguage]
+        let steps: [(language: PuntoLanguage, text: String)]
+        var index = 0
+
+        var currentLanguage: PuntoLanguage { steps[index].language }
+        var textAfterConversion: String { steps[index].text }
+
+        var nextIndex: Int {
+            for offset in 1..<steps.count {
+                let candidate = (index + offset) % steps.count
+                let step = steps[candidate]
+                if (enabledLanguages.isEmpty || enabledLanguages.contains(step.language)),
+                   step.text != textAfterConversion { return candidate }
+            }
+            return index
+        }
     }
 
     private var layoutContext: LayoutContext?
@@ -154,103 +163,42 @@ public final class PuntoEngine: @unchecked Sendable {
             invalidateContext()
         }
         if let context = layoutContext,
-           context.targetIdentity != targetIdentity || context.textAfterConversion != text ||
-           context.switchingMode != settings.switchingMode || context.enabledLanguages != enabledLanguages {
+           context.targetIdentity != targetIdentity || !context.textAfterConversion.utf8.elementsEqual(text.utf8) ||
+           settings.switchingMode != .sequential || context.enabledLanguages != enabledLanguages {
             layoutContext = nil
         }
         generation &+= 1
         let token = ConversionToken(id: UUID(), generation: generation)
-        let fallback = layoutContext?.currentLanguage
-            ?? currentLanguage
-            ?? (enabledLanguages.contains(.ukrainian) ? .ukrainian : .english)
-        let detectedSource = LanguageDetector.detect(text, fallback: fallback)
-        let source: PuntoLanguage
+        let fallback = currentLanguage ?? (enabledLanguages.contains(.ukrainian) ? .ukrainian : .english)
+        let source = layoutContext?.currentLanguage ?? LanguageDetector.detect(text, fallback: fallback)
         let target: PuntoLanguage
-        let cycle: [PuntoLanguage]
-        let originalLanguage: PuntoLanguage
-        var effectiveBaseText = text
-        var isContinuingCycle = false
-        var previousOriginalText: String? = nil
+        let replacement: String
+        let nextContext: LayoutContext?
 
         switch settings.switchingMode {
         case .sequential:
-            // Продовжувати цикл можна тільки коли реально прочитаний text збігається з textAfterConversion
-            // і набір доступних мов не змінився.
-            isContinuingCycle = layoutContext != nil &&
-                layoutContext?.textAfterConversion == text &&
-                layoutContext?.switchingMode == settings.switchingMode &&
-                layoutContext?.enabledLanguages == enabledLanguages
-
-            if let context = layoutContext,
-               isContinuingCycle,
-               let index = context.cycle.firstIndex(of: context.currentLanguage) {
-                cycle = context.cycle
-                source = context.currentLanguage
-                originalLanguage = context.originalLanguage
-                previousOriginalText = context.originalText
-
-                let baseText = text
-
-                // Шукаємо наступну мову в циклі, яка реально змінює текст
-                var nextIndex = (index + 1) % cycle.count
-                var candidateTarget = cycle[nextIndex]
-                var candidateReplacement = LayoutTransformer.transform(baseText, from: source, to: candidateTarget)
-                while candidateReplacement == baseText && nextIndex != index {
-                    nextIndex = (nextIndex + 1) % cycle.count
-                    candidateTarget = cycle[nextIndex]
-                    candidateReplacement = LayoutTransformer.transform(baseText, from: source, to: candidateTarget)
-                }
-                target = candidateTarget
-                effectiveBaseText = baseText
-            } else {
-                source = detectedSource
-                cycle = Self.cycle(startingWith: source, enabled: enabledLanguages)
-                originalLanguage = source
-
-                // Шукаємо першу цільову мову в циклі, яка реально змінює текст
-                var nextIndex = cycle.count > 1 ? 1 : 0
-                var candidateTarget = cycle[nextIndex]
-                var candidateReplacement = LayoutTransformer.transform(text, from: source, to: candidateTarget)
-                var step = 1
-                while candidateReplacement == text && step < cycle.count {
-                    step += 1
-                    nextIndex = (nextIndex + 1) % cycle.count
-                    candidateTarget = cycle[nextIndex]
-                    candidateReplacement = LayoutTransformer.transform(text, from: source, to: candidateTarget)
-                }
-                target = candidateTarget
-            }
-        case .fixedTarget:
-            source = detectedSource
-            cycle = []
-            originalLanguage = source
-            target = source == .english ? settings.fixedTargetLanguage : .english
-        }
-
-        let replacement = LayoutTransformer.transform(effectiveBaseText, from: source, to: target)
-        if settings.switchingMode == .sequential {
-            let initialOriginalText = isContinuingCycle ? (previousOriginalText ?? text) : text
-            let newContext = LayoutContext(
+            // Зберігаємо варіанти від оригіналу. Зворотне перетворення пунктуації
+            // та змішаних розкладок не завжди відновлює вихідний текст.
+            var context = layoutContext ?? LayoutContext(
                 targetIdentity: targetIdentity,
-                originalText: initialOriginalText,
-                textAfterConversion: replacement,
-                originalLanguage: originalLanguage,
-                currentLanguage: target,
-                cycle: cycle,
-                switchingMode: settings.switchingMode,
-                enabledLanguages: enabledLanguages
+                enabledLanguages: enabledLanguages,
+                steps: Self.cycle(startingWith: source, enabled: enabledLanguages).map { language in
+                    (language, LayoutTransformer.transform(text, from: source, to: language))
+                }
             )
-            pendingConversion = PendingConversion(
-                token: token, context: newContext, targetIdentity: targetIdentity,
-                originalText: text, replacementText: replacement
-            )
-        } else {
-            layoutContext = nil
-            pendingConversion = PendingConversion(
-                token: token, context: nil, targetIdentity: targetIdentity,
-                originalText: text, replacementText: replacement
-            )
+            context.index = context.nextIndex
+            target = context.currentLanguage
+            replacement = context.textAfterConversion
+            nextContext = context
+        case .fixedTarget:
+            target = source == .english ? settings.fixedTargetLanguage : .english
+            replacement = LayoutTransformer.transform(text, from: source, to: target)
+            nextContext = nil
         }
+        pendingConversion = PendingConversion(
+            token: token, context: nextContext, targetIdentity: targetIdentity,
+            originalText: text, replacementText: replacement
+        )
 
         let result = TransformationResult(
             command: .layout,
@@ -258,7 +206,7 @@ public final class PuntoEngine: @unchecked Sendable {
             replacementText: replacement,
             sourceLanguage: source,
             targetLanguage: target,
-            effectiveBaseText: effectiveBaseText
+            effectiveBaseText: text
         )
         return PreparedLayoutConversion(token: token, result: result)
     }
@@ -317,12 +265,11 @@ public final class PuntoEngine: @unchecked Sendable {
             return settings.fixedTargetLanguage
         case .sequential:
             guard let context = layoutContext,
-                  context.enabledLanguages == enabledLanguages,
-                  let index = context.cycle.firstIndex(of: context.currentLanguage) else {
+                  context.enabledLanguages == enabledLanguages else {
                 let cycle = Self.cycle(startingWith: .english, enabled: enabledLanguages)
-                return cycle.count > 1 ? cycle[1] : (enabledLanguages.contains(.russian) ? .russian : .ukrainian)
+                return cycle.count > 1 ? cycle[1] : cycle[0]
             }
-            return context.cycle[(index + 1) % context.cycle.count]
+            return context.steps[context.nextIndex].language
         }
     }
 

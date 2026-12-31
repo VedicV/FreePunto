@@ -45,6 +45,10 @@ public enum Transliterator {
         if LanguageDetector.containsCyrillic(text) {
             let source = detectCyrillicSourceLanguage(text, fallback: targetLanguage)
             let replacement = cyrillicToLatin(text, sourceLanguage: source)
+            guard !replacement.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                return TransformationResult(command: .transliteration, originalText: text,
+                                            replacementText: text, sourceLanguage: source, targetLanguage: nil)
+            }
             return TransformationResult(
                 command: .transliteration,
                 originalText: text,
@@ -71,7 +75,7 @@ public enum Transliterator {
         return text.map { character in
             let original = String(character)
             let lower = original.lowercased()
-            guard let mapped = table[lower] else {
+            guard let mapped = table[lower] ?? russianToLatin[lower] ?? ukrainianToLatin[lower] else {
                 return original
             }
             return preserveCase(from: original, replacement: mapped)
@@ -128,6 +132,12 @@ public enum Transliterator {
         while prefixIndex < prefixUTF8.endIndex {
             guard textIndex < textUTF8.endIndex else { return nil }
             let lhs = textUTF8[textIndex]
+            if lhs >= 128 {
+                guard text[textIndex].lowercased() == String(prefix[prefixIndex]) else { return nil }
+                textIndex = text.index(after: textIndex)
+                prefixIndex = prefix.index(after: prefixIndex)
+                continue
+            }
             let loweredLHS = (lhs >= 65 && lhs <= 90) ? (lhs + 32) : lhs
             if loweredLHS != prefixUTF8[prefixIndex] {
                 return nil

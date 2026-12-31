@@ -60,7 +60,7 @@ public enum CaseTransformer {
                 }
             } else {
                 result += value
-                atWordStart = !isApostrophe(character)
+                if !isApostrophe(character) { atWordStart = true }
             }
         }
 
@@ -69,12 +69,12 @@ public enum CaseTransformer {
 
     // Перевірка, чи є символ літерою.
     private static func isLetter(_ character: Character) -> Bool {
-        return String(character).rangeOfCharacter(from: .letters) != nil
+        return !isApostrophe(character) && character.isLetter
     }
 
     // Перевірка, чи є символ апострофом.
     private static func isApostrophe(_ character: Character) -> Bool {
-        return character == "'" || character == "’"
+        return character == "'" || character == "’" || character == "ʼ"
     }
 
     // Інвертування регістру кожної літери (наприклад, для виправлення випадкового Caps Lock).

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Isolated subprocess/ZLE tests. Does not execute the text being transformed."""
+"""Ізольовані тести дочірніх процесів і ZLE. Введений текст не виконується як команда."""
 import json
 import os
 from pathlib import Path
@@ -50,7 +50,7 @@ def zle_case(left, right, repeats=1, helper=HELPER, interrupt_cycle=False):
                     transcript += os.read(fd, 65536)
             keys = b"\x18\x09" + b"\x18\x10" * repeats
             if interrupt_cycle:
-                # Another widget resets repeat state even if it leaves the buffer identical.
+                # Інший віджет скидає стан повтору, навіть якщо вміст буфера не змінився.
                 keys += b"\x18\x09" + b"\x18\x10"
             os.write(fd, keys + b"\x18\x0f")
             deadline = time.monotonic() + 8
@@ -70,6 +70,8 @@ def zle_case(left, right, repeats=1, helper=HELPER, interrupt_cycle=False):
 first = request("echo ghbdtn \t\u00a0", " tail 😀")
 assert first["leftBuffer"] == "echo привет \t\u00a0"
 assert first["rightBuffer"] == " tail 😀"
+punctuated = request("echo ghbdtn...", " tail")
+assert request(punctuated["leftBuffer"], " tail", punctuated["session"])["leftBuffer"] == "echo ghbdtn..."
 state = None
 left = "s"
 for expected in ["ы", "і", "s", "ы", "і", "s"]:

@@ -77,18 +77,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         capturedInteraction: UInt64
     ) -> (pid: pid_t, bundle: String?, window: AXUIElement, element: AXUIElement)? {
         guard hasAX, let pid else { return nil }
-        var didEnableAX = false
         let needsAX = AppEnvironmentClassifier.needsManualAccessibility(bundleIdentifier: bundleID)
         let shouldPreEnable: Bool = DispatchQueue.main.sync {
-            if needsAX, !self.enabledManualAXPids.contains(pid) {
-                self.enabledManualAXPids.insert(pid)
-                return true
-            }
-            return false
+            needsAX && self.enabledManualAXPids.insert(pid).inserted
         }
         if shouldPreEnable {
             AXHelper.enableManualAccessibility(for: pid)
-            didEnableAX = true
         }
 
         let bareContainerRoles: Set<String> = [kAXWindowRole, "AXWebArea", kAXScrollAreaRole, kAXUnknownRole]
@@ -109,11 +103,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return focus
         }
 
-        if !didEnableAX {
-            let inserted: Bool = DispatchQueue.main.sync {
-                self.enabledManualAXPids.insert(pid).inserted
+        if !shouldPreEnable {
+            // Після перезавантаження вебвмісту Codex може втратити AX-дерево без зміни PID.
+            // Якщо поле недоступне, один раз повторюємо запит навіть для відомого процесу.
+            let shouldRetry: Bool = DispatchQueue.main.sync {
+                guard self.interactionGeneration == capturedInteraction, self.state.settings.isEnabled else { return false }
+                return needsAX || self.enabledManualAXPids.insert(pid).inserted
             }
-            if inserted {
+            if shouldRetry {
                 AXHelper.enableManualAccessibility(for: pid)
             }
         }
@@ -275,6 +272,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             hotKeys?.start()
             rebuildMenu()
         } else if !isTrusted && isRunning {
+            resetConversionContext()
+            enabledManualAXPids.removeAll()
             rawLog("accessibility LOST — hotKeys stopping")
             hotKeys?.stop()
             rebuildMenu()
@@ -491,7 +490,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    private func performTextCommand(_ command: @escaping (String, String) -> TextCommandResult?) {
+    private func performTextCommand(
+        repeatingText: String? = nil,
+        _ command: @escaping (String, String) -> TextCommandResult?
+    ) {
         // (a) Перевірки та захоплення контексту на головному потоці.
         guard state.settings.isEnabled else {
             return
@@ -516,9 +518,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         commandQueue.async { [weak self] in
             guard let self else { return }
             self.textIO.resetCommandFailure()
-            var acceptsRepeat = false
+            var repeatText: String?
             defer {
-                let canRepeat = acceptsRepeat && self.textIO.isCommandContextCurrent()
+                let expected = repeatText != nil && self.textIO.isCommandContextCurrent() ? repeatText : nil
                 self.textIO.endCommand()
                 let milliseconds = Int((ProcessInfo.processInfo.systemUptime - startedAt) * 1000)
                 rawLog("[AppDelegate] command completed in \(milliseconds) ms")
@@ -527,8 +529,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     self.refreshStatusItem()
                     let repeatRequested = self.pendingLayoutRepeat == capturedInteraction
                     self.pendingLayoutRepeat = nil
-                    if canRepeat, repeatRequested, self.interactionGeneration == capturedInteraction {
-                        self.performLayoutConversion()
+                    if let expected, repeatRequested, self.interactionGeneration == capturedInteraction {
+                        self.performLayoutConversion(repeatingText: expected)
                     }
                 }
             }
@@ -542,11 +544,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             guard DispatchQueue.main.sync(execute: {
                 self.interactionGeneration == capturedInteraction && self.state.settings.isEnabled
             }),
-                  self.textIO.beginCommand(bundleIdentifier: bundleID, focus: focus),
+                  self.textIO.beginCommand(bundleIdentifier: bundleID, focus: focus, isRepeat: repeatingText != nil),
                   DispatchQueue.main.sync(execute: {
                       self.interactionGeneration == capturedInteraction && self.state.settings.isEnabled
                   }),
                   let target = self.textIO.readTarget(bundleIdentifier: bundleID, hasAccessibility: hasAX, focusedElement: focus?.element),
+                  repeatingText.map({ $0.utf8.elementsEqual(target.text.utf8) }) ?? true,
                   let identity = self.textIO.currentTargetIdentity,
                   self.textIO.isTargetCurrent(target) else {
                 let status = hasAX ? self.textIO.commandFailure ?? .noReliableTarget : .accessibilityUnavailable
@@ -568,17 +571,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let outcome = result.requiresTextReplacement
                 ? self.textIO.replace(target, with: result.replacementText)
                 : ReplaceOutcome.successVerified
-            acceptsRepeat = outcome != .failed
             switch outcome {
             case .successVerified:
                 // Commit і зміна джерела вводу мають бачити ту саму актуальну ціль.
+                let targetIsCurrent = self.textIO.isTargetCurrent(target)
                 DispatchQueue.main.sync {
-                    guard self.textIO.isTargetCurrent(target), self.state.settings.isEnabled else {
+                    guard targetIsCurrent, self.interactionGeneration == capturedInteraction,
+                          NSWorkspace.shared.frontmostApplication?.processIdentifier == pid,
+                          self.state.settings.isEnabled else {
                         if let token = prepared.token { self.state.engine.discardPendingConversion(token) }
                         return
                     }
                     if let token = prepared.token,
                        !self.state.engine.commitPendingConversion(token) { return }
+                    repeatText = result.replacementText
                     self.statusGeneration &+= 1
                     self.isShowingCommandStatus = false
                     if let language = result.targetLanguage {
@@ -612,7 +618,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
 // * -- Загальний сценарій текстової команди --
-    private func performLayoutConversion() {
+    private func performLayoutConversion(repeatingText: String? = nil) {
         guard state.settings.isEnabled else { return }
         if isRunningCommand {
             pendingLayoutRepeat = interactionGeneration
@@ -622,7 +628,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let activeLangs = inputSources.activeLanguages()
         let currentLang = inputSources.currentLanguage()
         let settingsSnapshot = state.settings
-        performTextCommand { [state] text, identity in
+        performTextCommand(repeatingText: repeatingText) { [state] text, identity in
             guard let prepared = state.engine.prepareLayoutConversion(
                 text,
                 settings: settingsSnapshot,

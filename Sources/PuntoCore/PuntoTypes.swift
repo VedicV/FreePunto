@@ -215,12 +215,14 @@ public struct HotKey: Codable, Sendable, Equatable {
 
     // * -- Чи є код клавіші функціональною клавішею F1–F12 --
     public static func isFunctionKey(_ keyCode: Int) -> Bool {
-        (keyCode >= 120 && keyCode <= 122) || (keyCode >= 96 && keyCode <= 101)
-            || (keyCode >= 109 && keyCode <= 111) || keyCode == 103 || keyCode == 118
+        functionKeys.contains(keyCode)
     }
+
+    private static let functionKeys = [122, 120, 99, 118, 96, 97, 98, 100, 101, 109, 103, 111]
 
     // Мапа кодів клавіш для їхнього текстового відображення
     private static func keyName(for keyCode: Int) -> String {
+        if let index = functionKeys.firstIndex(of: keyCode) { return "F\(index + 1)" }
         let names: [Int: String] = [
             // Літери
             0: "A", 1: "S", 2: "D", 3: "F", 4: "H", 5: "G", 6: "Z", 7: "X",
@@ -236,9 +238,6 @@ public struct HotKey: Codable, Sendable, Equatable {
             49: "Space", 50: "`", 51: "Delete", 53: "Esc",
             115: "Home", 116: "PageUp", 117: "FwdDelete", 119: "End", 121: "PageDown",
             123: "Left", 124: "Right", 125: "Down", 126: "Up",
-            // Функціональні клавіші F1–F12
-            122: "F1", 120: "F2", 99: "F3", 118: "F4", 96: "F5", 97: "F6",
-            98: "F7", 100: "F8", 101: "F9", 109: "F10", 103: "F11", 111: "F12",
         ]
         return names[keyCode] ?? "Key \(keyCode)"
     }

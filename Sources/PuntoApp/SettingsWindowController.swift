@@ -64,7 +64,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
 
     /// Синхронізує елементи вже відкритого вікна зі змінами з меню статус-бара.
     func syncControlsFromState() {
-        guard !isApplyingLocalEdit, window?.isVisible == true else { return }
+        guard !isApplyingLocalEdit else { return }
         enabledCheckbox?.state = state.settings.isEnabled ? .on : .off
         launchAtLoginCheckbox?.state = LaunchAtLoginController.isEnabled ? .on : .off
         selectPopupItem(switchingModePopup, matching: state.settings.switchingMode)
@@ -424,15 +424,13 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         activeRecordingButton = button
         button.title = t(.pressKeys)
         onRecordingChanged(true)
-        recordingMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self, weak button] event in
+        recordingMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
             guard let self else { return nil }
             let modifiers = HotKeyModifiers(modifierFlags: event.modifierFlags)
             let keyCode = Int(event.keyCode)
 
             // Якщо натиснуто Esc без модифікаторів — скасовуємо запис
             if keyCode == 53 && modifiers.isEmpty {
-                button?.title = self.t(.record)
-                self.activeRecordingButton = nil
                 self.stopRecording()
                 return nil
             }
@@ -454,19 +452,16 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
             if self.hasConflict(with: hotKey, excluding: slot) {
                 NSSound.beep()
                 rawLog("startRecording: виявлено конфлікт гарячих клавіш з \(hotKey.displayTitle)")
-                Diagnostics.showError(self.t(.hotkeyConflict), language: self.state.settings.interfaceLanguage)
-                button?.title = self.t(.record)
-                self.activeRecordingButton = nil
                 self.stopRecording()
+                Diagnostics.showError(self.t(.hotkeyConflict), language: self.state.settings.interfaceLanguage)
                 return nil
             }
 
-            update(hotKey)
-            button?.title = self.t(.record)
-            self.activeRecordingButton = nil
             self.stopRecording()
+            update(hotKey)
             return nil
         }
+        if recordingMonitor == nil { stopRecording() }
     }
 
     private func hasConflict(with hotKey: HotKey, excluding slot: HotKeySlot) -> Bool {
@@ -495,6 +490,10 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     }
 
     // MARK: - NSWindowDelegate
+
+    func windowDidResignKey(_ notification: Notification) {
+        stopRecording()
+    }
 
     func windowWillClose(_ notification: Notification) {
         stopRecording()

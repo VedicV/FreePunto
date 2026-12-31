@@ -36,11 +36,7 @@ public final class DynamicLayoutMapper: @unchecked Sendable {
             tables[sourceLang] = [:]
             guard let sourceTable = keyLayouts[sourceLang] else { continue }
 
-            // Інвертуємо таблицю джерела: Character -> KeyIdentifier (keyCode + shift)
-            var charToKey: [Character: UInt32] = [:]
-            for (keyId, ch) in sourceTable {
-                charToKey[ch] = keyId
-            }
+            let charToKey = Self.preferredKeys(in: sourceTable)
 
             for targetLang in allLangs where targetLang != sourceLang {
                 guard let targetTable = keyLayouts[targetLang] else { continue }
@@ -166,13 +162,30 @@ public final class DynamicLayoutMapper: @unchecked Sendable {
         49
     ]
 
+    // RussianWin має «ё» і на основній клавіші, і на додатковій ISO (§).
+    // Для однакових символів вибираємо першу клавішу за розташуванням на клавіатурі.
+    static func preferredKeys(in table: [UInt32: Character]) -> [Character: UInt32] {
+        var result: [Character: UInt32] = [:]
+        for shift in UInt32(0)...1 {
+            for code in primaryTypingKeyCodes {
+                let key = UInt32(code) << 1 | shift
+                if let character = table[key], result[character] == nil {
+                    result[character] = key
+                }
+            }
+        }
+        return result
+    }
+
     // * -- Побудова таблиці (keyCode + shift) -> Character через UCKeyTranslate --
     private func buildKeyToCharTable(from layoutData: CFData) -> [UInt32: Character] {
         var table: [UInt32: Character] = [:]
+        defer { withExtendedLifetime(layoutData) {} }
         let rawLayout = CFDataGetBytePtr(layoutData)
         guard let rawLayout else { return table }
 
-        let keyboardLayout = rawLayout.withMemoryRebound(to: UCKeyboardLayout.self, capacity: 1) { $0 }
+        let keyboardLayout = UnsafeRawPointer(rawLayout).assumingMemoryBound(to: UCKeyboardLayout.self)
+        let keyboardType = UInt32(LMGetKbdType())
         let maxLen = 4
         var chars = [UniChar](repeating: 0, count: maxLen)
 
@@ -189,8 +202,8 @@ public final class DynamicLayoutMapper: @unchecked Sendable {
                     keyCode,
                     UInt16(kUCKeyActionDisplay),
                     modifierKeyState,
-                    UInt32(LMGetKbdType()),
-                    UInt32(kUCKeyTranslateNoDeadKeysBit),
+                    keyboardType,
+                    UInt32(kUCKeyTranslateNoDeadKeysMask),
                     &deadKeyState,
                     maxLen,
                     &actualLen,

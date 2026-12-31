@@ -19,7 +19,12 @@ final class InputSourceController {
             return false
         }
 
-        return TISSelectInputSource(source) == noErr
+        if TISSelectInputSource(source) == noErr { return true }
+
+        // Після зміни списку клавіатур збережене джерело може вже не діяти.
+        invalidateActiveLanguages()
+        guard let refreshed = findInputSource(for: language) else { return false }
+        return TISSelectInputSource(refreshed) == noErr
     }
 
     // * -- Отримання поточної активної мови клавіатури --

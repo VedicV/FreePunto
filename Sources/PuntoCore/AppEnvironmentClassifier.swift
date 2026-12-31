@@ -169,7 +169,7 @@ public enum AppEnvironmentClassifier {
         // Промпти зі спеціальними символами стрілок/лямбди (Starship, Powerlevel10k, Oh-My-Zsh тощо)
         let specialSymbols = ["❯", "➜", "λ", "⚡"]
         for sym in specialSymbols {
-            if line.contains(sym) { return true }
+            if line.hasPrefix(sym + " ") || line.contains(" " + sym + " ") { return true }
         }
 
         // Промпти на початку рядка: наприклад "$ ", "% ", "# "
@@ -185,7 +185,7 @@ public enum AppEnvironmentClassifier {
                 let between = afterAt[afterAt.index(after: atIdx)..<symIdx]
                 // У шелл-промпті між @ і $/%/# ім'я хоста, двокрапка, шлях/тильда (без лапок, дужок, крапок з комою, операторів)
                 let forbiddenInHostPath: Set<Character> = ["\"", "'", ";", "(", ")", "{", "}", "=", "<", ">", ",", "\t", "[", "]"]
-                if !between.contains(where: { forbiddenInHostPath.contains($0) }) {
+                if !between.isEmpty && !between.contains(where: { $0.isWhitespace || forbiddenInHostPath.contains($0) }) {
                     let afterSym = afterAt[afterAt.index(after: symIdx)...]
                     if afterSym.isEmpty || afterSym.hasPrefix(" ") {
                         return true
@@ -195,9 +195,8 @@ public enum AppEnvironmentClassifier {
         }
 
         // Промпти виду :~$ або :~% або ~ $
-        if line.contains(":~$") || line.contains(":~%") || line.contains(":~#") ||
-           line.contains("~ $") || line.contains("~ %") || line.contains("~ #") {
-            return true
+        for suffix in [":~$ ", ":~% ", ":~# ", "~ $ ", "~ % ", "~ # "] {
+            if line.contains(suffix) { return true }
         }
 
         return false
@@ -390,12 +389,7 @@ public enum AppEnvironmentClassifier {
             }
         }
 
-        if foundSeparator {
-            let trimmedCmd = commandText.trimmingCharacters(in: .whitespaces)
-            if trimmedCmd.isEmpty {
-                return nil
-            }
-        }
+        guard foundSeparator else { return nil }
 
         guard let wordResult = TextScanner.lastWord(in: commandText) else {
             return nil

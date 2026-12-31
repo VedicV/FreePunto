@@ -1,11 +1,10 @@
 import AppKit
 import PuntoCore
 
-/// Доступ до pasteboard лише з головного потоку; зберігаються доступні формати даних
-/// із пропуском порожніх promised-типів, якщо для непорожнього елемента збережено хоча б один формат.
+/// Перед зміною буфера зберігаємо всі формати у вихідному порядку.
 final class ClipboardSession {
     private let pasteboard: NSPasteboard
-    private let snapshot: [[NSPasteboard.PasteboardType: Data]]
+    private let snapshot: [[(NSPasteboard.PasteboardType, Data)]]
     let snapshotChangeCount: Int
     private var ownership = ClipboardOwnership()
 
@@ -20,25 +19,22 @@ final class ClipboardSession {
         } else {
             return nil
         }
-        var snapshot: [[NSPasteboard.PasteboardType: Data]] = []
+        var snapshot: [[(NSPasteboard.PasteboardType, Data)]] = []
         snapshot.reserveCapacity(items.count)
         for item in items {
             let types = item.types
-            if types.isEmpty {
-                continue
-            }
-            var representations: [NSPasteboard.PasteboardType: Data] = [:]
+            guard !types.isEmpty else { return nil }
+            var representations: [(NSPasteboard.PasteboardType, Data)] = []
             representations.reserveCapacity(types.count)
             for type in types {
-                if let data = item.data(forType: type) {
-                    representations[type] = data
-                } else if items.count == 1, let data = pasteboard.data(forType: type) {
-                    representations[type] = data
+                var bytes = item.data(forType: type)
+                if bytes == nil, items.count == 1 { bytes = pasteboard.data(forType: type) }
+                // AppKit іноді оголошує похідний UTF-16 для RTF без власних даних.
+                if bytes == nil, type.rawValue == "public.utf16-external-plain-text" {
+                    bytes = item.string(forType: .string)?.data(using: .utf16)
                 }
-            }
-            // Якщо елемент має типи, але жодного формату не вдалося прочитати — не ризикуємо буфером.
-            if !types.isEmpty && representations.isEmpty {
-                return nil
+                guard let data = bytes else { return nil }
+                representations.append((type, data))
             }
             snapshot.append(representations)
         }
@@ -52,15 +48,26 @@ final class ClipboardSession {
 
     func write(_ text: String) -> Bool {
         let item = NSPasteboardItem()
+        let marker = NSPasteboard.PasteboardType("dev.freepunto.transaction")
+        let token = UUID().uuidString
         guard item.setString(text, forType: .string),
+              item.setString(token, forType: marker),
               item.setString("", forType: NSPasteboard.PasteboardType("org.nspasteboard.TransientType")),
               item.setString("", forType: NSPasteboard.PasteboardType("org.nspasteboard.ConcealedType")),
               pasteboard.changeCount == snapshotChangeCount else { return false }
         let revision = pasteboard.prepareForNewContents(with: .currentHostOnly)
         guard revision != snapshotChangeCount, pasteboard.changeCount == revision else { return false }
-        guard pasteboard.writeObjects([item]) else { return false }
+        // prepareForNewContents вже очистив буфер. Якщо запис не вдався,
+        // відновлюємо знімок лише поки ця ревізія належить нам.
+        ownership.recordOwnedWrite(changeCount: revision)
+        guard pasteboard.writeObjects([item]) else {
+            restoreIfOwned()
+            return false
+        }
         let afterWrite = pasteboard.changeCount
-        guard afterWrite == revision || afterWrite == revision + 1 else { return false }
+        guard afterWrite == revision || afterWrite == revision &+ 1,
+              pasteboard.string(forType: marker) == token,
+              pasteboard.changeCount == afterWrite else { return false }
         ownership.recordOwnedWrite(changeCount: afterWrite)
         return isOwned
     }
@@ -82,7 +89,7 @@ final class ClipboardSession {
             items.append(item)
         }
         guard isOwned else { return }
-        let revision = pasteboard.clearContents()
+        let revision = pasteboard.prepareForNewContents(with: .currentHostOnly)
         if !items.isEmpty, pasteboard.changeCount == revision { pasteboard.writeObjects(items) }
     }
 }
